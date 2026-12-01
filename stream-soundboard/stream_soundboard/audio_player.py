@@ -58,6 +58,8 @@ class AudioPlayer:
         self._winsound_active = False
         self._on_finished: Optional[Callable[[], None]] = None
         self._mixer_play_id: Optional[int] = None
+        self._mixer_ids: dict[str, int] = {}
+        self._cancelled_ids: set[int] = set()
         self._poll_stop = threading.Event()
         if self.mixer is not None:
             self.mixer.set_playback_volume(self.volume)
@@ -86,11 +88,27 @@ class AudioPlayer:
                 return True
             return False
 
-    def stop(self) -> None:
-        """再生中の音声を停止。"""
+    def fade_out(self, kind: str | None = None, seconds: float = 1.0) -> None:
+        """BGM / SE を秒数かけてフェードアウトする。ミキサー未起動時は即停止。"""
+        if kind not in ("bgm", "se"):
+            self.stop()
+            return
+        if self.mixer is not None and self.mixer.is_running():
+            self.mixer.fade_out_kind(kind, seconds)
+            return
+        self.stop(kind=kind)
+
+    def stop(self, kind: str | None = None) -> None:
+        """再生中の音声を停止。kind が bgm / se ならその種類だけ。"""
+        if kind in ("bgm", "se"):
+            self._stop_mixer_kind(kind)
+            return
+
         self._poll_stop.set()
         with self._lock:
             self._mixer_play_id = None
+            self._cancelled_ids.update(self._mixer_ids.values())
+            self._mixer_ids.clear()
         if self.mixer is not None:
             self.mixer.stop_all_playback()
         with self._lock:
@@ -119,6 +137,8 @@ class AudioPlayer:
         on_finished: Optional[Callable[[], None]] = None,
         stop_previous: bool = True,
         loop: bool = False,
+        kind: str = "se",
+        gain: float = 1.0,
     ) -> None:
         """音声を再生開始。存在しない/非対応なら例外。
 
@@ -141,6 +161,8 @@ class AudioPlayer:
                 on_finished=on_finished,
                 stop_previous=stop_previous,
                 loop=loop,
+                kind=kind,
+                gain=gain,
             )
             return
 
@@ -165,34 +187,16 @@ class AudioPlayer:
         on_finished: Optional[Callable[[], None]],
         stop_previous: bool,
         loop: bool,
+        kind: str,
+        gain: float,
     ) -> None:
         from stream_soundboard.sample_loader import SampleLoaderError, load_audio
 
         assert self.mixer is not None
 
+        play_kind = kind if kind in ("bgm", "se") else "se"
         if stop_previous:
-            self._poll_stop.set()
-            self.mixer.stop_all_playback()
-            with self._lock:
-                self._mixer_play_id = None
-                if self._process is not None:
-                    try:
-                        self._process.terminate()
-                        self._process.wait(timeout=1.5)
-                    except Exception:
-                        try:
-                            self._process.kill()
-                        except Exception:
-                            pass
-                    self._process = None
-                if self._winsound_active and sys.platform == "win32":
-                    try:
-                        import winsound
-
-                        winsound.PlaySound(None, winsound.SND_PURGE)
-                    except Exception:
-                        pass
-                    self._winsound_active = False
+            self._stop_mixer_kind(play_kind)
 
         try:
             samples = load_audio(
@@ -203,28 +207,45 @@ class AudioPlayer:
         except SampleLoaderError as exc:
             raise AudioPlayerError(str(exc)) from exc
 
-        play_id = self.mixer.play(samples, loop=loop, gain=1.0)
+        play_id = self.mixer.play(
+            samples, loop=loop, gain=float(gain), kind=play_kind
+        )
         with self._lock:
             self._mixer_play_id = play_id
+            self._mixer_ids[play_kind] = play_id
         self._poll_stop.clear()
 
         if on_finished is not None and not loop:
             thread = threading.Thread(
                 target=self._poll_mixer_finished,
-                args=(play_id, on_finished),
+                args=(play_id, on_finished, play_kind),
                 daemon=True,
             )
             thread.start()
+
+    def _stop_mixer_kind(self, kind: str) -> None:
+        """ミキサー上の BGM か SE だけ止める。"""
+        with self._lock:
+            play_id = self._mixer_ids.pop(kind, None)
+            if play_id is not None:
+                self._cancelled_ids.add(play_id)
+            if self._mixer_play_id == play_id:
+                self._mixer_play_id = None
+        if self.mixer is not None:
+            self.mixer.stop_kind(kind)
 
     def _poll_mixer_finished(
         self,
         play_id: int,
         on_finished: Callable[[], None],
+        kind: str,
     ) -> None:
         """ミキサー上の再生終了をポーリングしてコールバックを呼ぶ。"""
         while not self._poll_stop.is_set():
             with self._lock:
-                if self._mixer_play_id != play_id:
+                if play_id in self._cancelled_ids:
+                    return
+                if self._mixer_ids.get(kind) != play_id:
                     return
             if not self._is_mixer_play_active(play_id):
                 break
@@ -233,9 +254,11 @@ class AudioPlayer:
             return
 
         with self._lock:
-            if self._mixer_play_id != play_id:
+            if play_id in self._cancelled_ids or self._mixer_ids.get(kind) != play_id:
                 return
-            self._mixer_play_id = None
+            self._mixer_ids.pop(kind, None)
+            if self._mixer_play_id == play_id:
+                self._mixer_play_id = None
 
         try:
             on_finished()

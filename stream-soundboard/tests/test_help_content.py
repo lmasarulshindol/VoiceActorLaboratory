@@ -17,6 +17,7 @@ class TestHelpContent:
         assert "VB-CABLE" in help_content.SETUP_GUIDE
         assert "CABLE Input" in help_content.SETUP_GUIDE
         assert "CABLE Output" in help_content.SETUP_GUIDE
+        assert "自分へのモニター" in help_content.SETUP_GUIDE
         assert "Discord" in help_content.SETUP_GUIDE
 
     def test_操作方法に右クリックがある(self):

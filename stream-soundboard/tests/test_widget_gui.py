@@ -66,8 +66,13 @@ def widget(tk_root, tmp_path: Path):
 
 
 class TestWidgetInit:
-    def test_ボタンが10個(self, widget: StreamSoundboardWidget):
-        assert len(widget._slot_buttons) == 10
+    def test_枠は40個で先頭に種別アイコン(self, widget: StreamSoundboardWidget):
+        assert len(widget._slot_buttons) == 40
+        assert len(widget._kind_buttons) == 40
+        assert len(widget._description_entries) == 40
+        assert len(widget._end_description_entries) == 40
+        assert widget._section_frame.cget("text").startswith("音声")
+        assert widget._kind_buttons[0].cget("text") == "◆"
 
     def test_初期ステータス(self, widget: StreamSoundboardWidget):
         assert widget._status_var.get() in (
@@ -78,8 +83,8 @@ class TestWidgetInit:
 
     def test_未割当ボタン表示(self, widget: StreamSoundboardWidget):
         text = widget._slot_buttons[0].cget("text")
-        assert "スロット 1" in text
-        assert "○" in text
+        assert "枠 1" in text
+        assert widget._kind_buttons[0].cget("text") == "◆"
 
 
 class TestLeftClickPlay:
@@ -109,6 +114,7 @@ class TestLeftClickPlay:
         ):
             widget._on_left_click(0)
         widget.player.play.assert_called_once()
+        assert widget.player.play.call_args.kwargs["kind"] == "se"
         assert "再生中" in widget._status_var.get()
 
     def test_欠落ファイルはエラー(self, widget: StreamSoundboardWidget):
@@ -131,7 +137,12 @@ class TestRightClickMenus:
             widget._menu_assign()
         slot = widget.store.get_slots()[2]
         assert slot.audio_path == path
-        assert "▶" in widget._slot_buttons[2].cget("text")
+        assert widget._kind_buttons[2].cget("text") == "◆"
+        widget._context_index = 2
+        widget._menu_set_bgm()
+        assert widget.store.get_slots()[2].audio_path == path
+        assert widget.store.get_slots()[2].kind == "bgm"
+        assert widget._kind_buttons[2].cget("text") == "♪"
 
     def test_割当キャンセル(self, widget: StreamSoundboardWidget):
         widget._context_index = 0
@@ -229,3 +240,239 @@ class TestHelpMenu:
             widget._open_vb_cable_site()
             open_url.assert_called_once_with(help_content.VB_CABLE_URL)
         assert "VB-CABLE" in widget._status_var.get()
+
+
+class _Pointer:
+    def __init__(self, x: int = 0, y: int = 0):
+        self.x_root = x
+        self.y_root = y
+
+
+class TestDragReorder:
+    def test_クリックのままなら再生する(
+        self, widget: StreamSoundboardWidget, tmp_path: Path
+    ):
+        wav = tmp_path / "hi.wav"
+        wav.write_bytes(b"RIFF")
+        widget.store.state.confirm_before_play = False
+        widget.store.assign_slot(0, str(wav), label="挨拶", kind="se")
+        widget._on_slot_press(_Pointer(), 0)
+        widget._on_slot_release(_Pointer())
+        widget.player.play.assert_called_once()
+        assert widget.player.play.call_args.kwargs["kind"] == "se"
+
+    def test_ドラッグで並べ替えても種別は付いていく(
+        self, widget: StreamSoundboardWidget, tmp_path: Path
+    ):
+        widget.store.assign_slot(
+            0, str(tmp_path / "hit.wav"), label="拍手", kind="se", description="入場"
+        )
+        widget.store.assign_slot(1, str(tmp_path / "song.wav"), label="朝", kind="bgm")
+        widget._press = (0, 0, 0)
+        widget._drag_active = True
+        widget._drop_target = 1
+        widget._on_slot_release(_Pointer(40, 40))
+        assert widget.store.get_slots()[0].label == "朝"
+        assert widget.store.get_slots()[0].kind == "bgm"
+        assert widget.store.get_slots()[1].label == "拍手"
+        assert widget.store.get_slots()[1].description == "入場"
+        assert widget.store.get_slots()[1].kind == "se"
+        assert widget._kind_buttons[0].cget("text") == "♪"
+        assert widget._kind_buttons[1].cget("text") == "◆"
+
+
+class TestLayoutAndVolume:
+    def test_説明欄が保存され件数表示が変わる(
+        self, widget: StreamSoundboardWidget, tmp_path: Path
+    ):
+        widget.store.assign_slot(0, str(tmp_path / "a.wav"), label="挨拶", kind="se")
+        widget._description_vars[0].set("入室したとき")
+        widget._end_description_vars[0].set("退室したとき")
+        assert widget.store.get_slots()[0].description == "入室したとき"
+        assert widget.store.get_slots()[0].end_description == "退室したとき"
+        widget._refresh_buttons()
+        assert widget._description_vars[0].get() == "入室したとき"
+        assert widget._end_description_vars[0].get() == "退室したとき"
+        assert widget._section_frame.cget("text").startswith("音声  1/40")
+        widget._context_index = 0
+        with patch(
+            "stream_soundboard.widget_gui.simpledialog.askstring",
+            return_value="拍手のあと",
+        ):
+            widget._menu_edit_description()
+        assert widget.store.get_slots()[0].description == "拍手のあと"
+        assert widget._description_vars[0].get() == "拍手のあと"
+
+    def test_音量は0から100(self, widget: StreamSoundboardWidget):
+        widget._mic_vol_var.set(150)
+        widget._on_mic_volume()
+        assert widget._mic_vol_var.get() == 100
+        assert widget.store.state.mic_volume == pytest.approx(1.0)
+        widget._se_vol_var.set(-4)
+        widget._on_se_volume()
+        assert widget._se_vol_var.get() == 0
+        assert widget.store.state.se_volume == pytest.approx(0.0)
+
+    def test_音量パターンはBGMとSEで別(self, widget: StreamSoundboardWidget):
+        assert len(widget._preset_buttons["bgm"]) == 5
+        assert len(widget._preset_buttons["se"]) == 5
+        widget.store.set_mic_volume(0.25)
+        widget.store.set_bgm_volume(0.5)
+        widget.store.set_se_volume(0.75)
+        widget.store.record_volume_preset(0, name="小さめ", kind="bgm")
+        widget.store.record_volume_preset(0, name="大きめ", kind="se")
+        widget._refresh_preset_buttons()
+        widget.store.set_mic_volume(1.0)
+        widget.store.set_bgm_volume(1.0)
+        widget.store.set_se_volume(1.0)
+        widget._mic_vol_var.set(100)
+        widget._bgm_vol_var.set(100)
+        widget._se_vol_var.set(100)
+        widget._apply_volume_preset("bgm", 0)
+        assert widget.store.state.mic_volume == pytest.approx(1.0)
+        assert widget.store.state.bgm_volume == pytest.approx(0.5)
+        assert widget.store.state.se_volume == pytest.approx(1.0)
+        assert "bgm" in widget._volume_fades
+        while "bgm" in widget._volume_fades:
+            widget._advance_volume_fade()
+        assert widget._bgm_vol_var.get() == 50
+        assert widget._se_vol_var.get() == 100
+        widget.mixer.set_bgm_volume.assert_called()
+        widget._apply_volume_preset("se", 0)
+        while "se" in widget._volume_fades:
+            widget._advance_volume_fade()
+        assert widget._se_vol_var.get() == 75
+        assert widget._bgm_vol_var.get() == 50
+        widget._apply_volume_preset("bgm", 1)
+        assert widget.store.state.bgm_volume == pytest.approx(0.5)
+        assert "未記録" in widget._status_var.get()
+
+
+class TestPlaybackControls:
+    def test_BGM再生は繰り返してSEを触らない(
+        self, widget: StreamSoundboardWidget, tmp_path: Path
+    ):
+        wav = tmp_path / "bgm.wav"
+        wav.write_bytes(b"RIFF")
+        widget.store.state.confirm_before_play = False
+        widget.store.assign_slot(0, str(wav), label="曲")
+        widget.store.set_slot_kind(0, "bgm")
+        widget._bgm_repeat_var.set(True)
+        widget._play_kind("bgm")
+        kwargs = widget.player.play.call_args.kwargs
+        assert kwargs["kind"] == "bgm"
+        assert kwargs["loop"] is True
+        widget.player.fade_out.reset_mock()
+        widget._stop_kind("se")
+        widget.player.fade_out.assert_called_once_with(kind="se", seconds=2.0)
+        assert 0 in widget._playing_slots.values()
+        widget._stop_kind("bgm")
+        assert widget._playing_slots == {}
+        assert widget._status_var.get() == "BGM停止"
+
+    def test_稼働中の停止は2秒フェード(self, widget: StreamSoundboardWidget, tmp_path: Path):
+        wav = tmp_path / "bgm.wav"
+        wav.write_bytes(b"RIFF")
+        widget.store.state.confirm_before_play = False
+        widget.store.assign_slot(0, str(wav), label="曲")
+        widget.store.set_slot_kind(0, "bgm")
+        widget.mixer.is_running.return_value = True
+        widget._play_kind("bgm")
+        widget.player.fade_out.reset_mock()
+        widget.player.stop.reset_mock()
+        widget._stop_kind("bgm")
+        widget.player.fade_out.assert_called_once_with(kind="bgm", seconds=2.0)
+        widget.player.stop.assert_not_called()
+        assert widget._playing_slots["bgm"] == 0
+        assert widget._fading["bgm"] is True
+        assert widget._status_var.get() == "BGMをフェードアウト"
+        widget._stop_kind("bgm")
+        widget.player.stop.assert_called_once_with(kind="bgm")
+        assert widget._playing_slots == {}
+        assert widget._status_var.get() == "BGM停止"
+
+    def test_フェード完了で停止表示(self, widget: StreamSoundboardWidget):
+        widget._playing_slots["se"] = 1
+        widget._fading["se"] = True
+        widget._on_play_finished(1)
+        assert widget._playing_slots == {}
+        assert widget._fading["se"] is False
+        assert widget._status_var.get() == "SE停止"
+
+    def test_繰り返しは枠ごとでシークできる(self, widget: StreamSoundboardWidget):
+        widget.store.assign_slot(0, "a.wav", label="曲", kind="bgm")
+        widget.store.assign_slot(1, "b.wav", label="効果")
+        widget.store.assign_slot(2, "c.wav", label="夜", kind="bgm")
+        widget.store.set_slot_loop(2, False)
+        widget._refresh_buttons()
+        assert widget._repeat_buttons["bgm"].cget("text") == "↻"
+        assert widget._loop_buttons[0].cget("bg") != widget._loop_buttons[1].cget("bg")
+        assert widget.store.get_slots()[0].loop is True
+        assert widget.store.get_slots()[2].loop is False
+        widget._toggle_slot_loop(1)
+        assert widget.store.get_slots()[1].loop is True
+        assert "bgm" in widget._seek_scales
+        widget.mixer.is_running.return_value = True
+        widget._seek_drag["bgm"] = True
+        widget._on_seek_moved("bgm", "250")
+        widget.mixer.seek_kind.assert_called_once_with("bgm", 0.25)
+
+    def test_SEは初期状態で繰り返さない(
+        self, widget: StreamSoundboardWidget, tmp_path: Path
+    ):
+        wav = tmp_path / "se.wav"
+        wav.write_bytes(b"RIFF")
+        widget.store.state.confirm_before_play = False
+        widget.store.assign_slot(1, str(wav), label="効果")
+        widget._on_left_click(1)
+        assert widget.player.play.call_args.kwargs["loop"] is False
+        assert widget.player.play.call_args.kwargs["kind"] == "se"
+        assert widget.player.play.call_args.kwargs["gain"] == pytest.approx(1.0)
+        widget.store.set_slot_volume(1, 0.4)
+        widget.player.play.reset_mock()
+        widget.mixer.set_se_volume.reset_mock()
+        widget._on_left_click(1)
+        assert widget.player.play.call_args.kwargs["gain"] == pytest.approx(1.0)
+        assert widget.store.state.se_volume == pytest.approx(0.4)
+        assert widget._se_vol_var.get() == 40
+        widget.mixer.set_se_volume.assert_called_with(pytest.approx(0.4))
+        widget._volume_vars[1].set(15)
+        assert widget.store.get_slots()[1].volume == pytest.approx(0.15)
+        assert widget._se_vol_var.get() == 15
+
+    def test_別のBGMはフェードしてから再生する(
+        self, widget: StreamSoundboardWidget, tmp_path: Path
+    ):
+        first = tmp_path / "a.wav"
+        second = tmp_path / "b.wav"
+        first.write_bytes(b"RIFF")
+        second.write_bytes(b"RIFF")
+        widget.store.state.confirm_before_play = False
+        widget.store.assign_slot(0, str(first), label="朝", kind="bgm")
+        widget.store.assign_slot(1, str(second), label="夜", kind="bgm")
+        widget.mixer.is_running.return_value = True
+        widget._play_slot(0, "bgm")
+        widget.player.play.reset_mock()
+        widget.player.fade_out.reset_mock()
+        widget._play_slot(1, "bgm")
+        widget.player.fade_out.assert_called_once_with(kind="bgm", seconds=2.0)
+        widget.player.play.assert_not_called()
+        assert widget._queued_play["bgm"]["label"] == "夜"
+        widget._start_queued("bgm")
+        widget.player.play.assert_called_once()
+        assert widget.player.play.call_args.args[0] == second
+        assert widget._playing_slots["bgm"] == 1
+        assert "夜" in widget._status_var.get()
+
+
+class TestVoiceGui:
+    def test_高めプリセットがミキサーへ渡る(self, widget: StreamSoundboardWidget):
+        widget.mixer.set_voice.reset_mock()
+        widget._apply_voice_preset("high")
+        widget.mixer.set_voice.assert_called_with(
+            enabled=True, semitones=3.0, formant=4.0, mode="pitch"
+        )
+        assert widget.store.state.voice_enabled is True
+        assert widget.store.state.voice_semitones == 3
+        assert widget.store.state.voice_formant == 4
+        assert widget._voice_var.get() is True

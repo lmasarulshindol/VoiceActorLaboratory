@@ -87,7 +87,7 @@ class TestAudioPlayerMixerPath:
         assert np.array_equal(args[0], fake_samples)
         assert kwargs.get("loop") is False
 
-    def test_stop_previousでstop_all_playback(self, wav_file: Path):
+    def test_stop_previousは同じ種類だけ止める(self, wav_file: Path):
         mixer = _make_mixer()
         player = AudioPlayer(mixer=mixer)
         fake_samples = np.zeros(8, dtype=np.float32)
@@ -96,9 +96,11 @@ class TestAudioPlayerMixerPath:
             "stream_soundboard.sample_loader.load_audio",
             return_value=fake_samples,
         ):
-            player.play(wav_file, stop_previous=True)
+            player.play(wav_file, kind="bgm", stop_previous=True)
+            player.play(wav_file, kind="se", stop_previous=True)
 
-        mixer.stop_all_playback.assert_called()
+        mixer.stop_all_playback.assert_not_called()
+        assert mixer.stop_kind.call_args_list[-1].args == ("se",)
 
     def test_set_volumeがmixerのset_playback_volumeを呼ぶ(self):
         mixer = _make_mixer()
@@ -117,6 +119,20 @@ class TestAudioPlayerMixerPath:
 
         mixer.active_playback_count.return_value = 0
         assert player.is_playing() is False
+
+    def test_fade_outは稼働中ミキサーへ渡す(self):
+        mixer = _make_mixer()
+        player = AudioPlayer(mixer=mixer)
+        player.fade_out(kind="bgm", seconds=1.0)
+        mixer.fade_out_kind.assert_called_once_with("bgm", 1.0)
+        mixer.stop_kind.assert_not_called()
+
+    def test_fade_outは未起動なら即停止(self):
+        mixer = _make_mixer(running=False)
+        player = AudioPlayer(mixer=mixer)
+        player.fade_out(kind="se", seconds=1.0)
+        mixer.fade_out_kind.assert_not_called()
+        mixer.stop_kind.assert_called_once_with("se")
 
     def test_stopがstop_all_playbackを呼ぶ(self):
         mixer = _make_mixer()

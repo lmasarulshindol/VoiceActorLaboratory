@@ -1,9 +1,12 @@
-"""配信向け縦長サウンドボードGUI。
+"""配信向けサウンドボードGUI。
 
 - マイク入力 + BGM/SE を仮想出力へミックス
-- リスナー別10スロット
+- リスナー別に BGM と SE を分け、各20スロット
+- 各スロットに説明欄がある
+- BGM と SE は再生・停止・シーク・繰り返しが別
 - 左クリック: 再生（確認ダイアログは設定次第）
-- 右クリック: 音声割当 / ラベル変更 / 削除
+- ドラッグ: BGM / SE の枠を並べ替え。区画をまたいでも移せる
+- 右クリック: 音声割当 / ラベル変更 / 説明 / 削除
 """
 
 from __future__ import annotations
@@ -24,7 +27,8 @@ from stream_soundboard.audio_devices import (
 )
 from stream_soundboard.audio_mixer import AudioMixer, AudioMixerError
 from stream_soundboard.audio_player import AudioPlayer, AudioPlayerError
-from stream_soundboard.config_store import SLOT_COUNT, ConfigStore
+from stream_soundboard.config_store import PRESET_COUNT, SLOT_COUNT, ConfigStore
+from stream_soundboard.voice_changer import VOICE_PRESETS
 from stream_soundboard.help_content import (
     HELP_TOPICS,
     VB_CABLE_URL,
@@ -34,8 +38,16 @@ if TYPE_CHECKING:
     pass
 
 
-WINDOW_WIDTH = 280
-WINDOW_HEIGHT = 820
+WINDOW_WIDTH = 760
+WINDOW_HEIGHT = 1040
+FADE_OUT_SECONDS = 2.0
+PRESET_FADE_SECONDS = 1.0
+PRESET_FADE_INTERVAL_MS = 50
+SEEK_MAX = 1000
+LOOP_ON_BG = "#2f6b4f"
+LOOP_OFF_BG = "#2a3140"
+DRAG_THRESHOLD = 8
+MONITOR_OFF = "（なし）"
 AUDIO_FILETYPES = [
     ("音声ファイル", "*.wav *.mp3 *.m4a *.aac *.ogg *.flac *.wma"),
     ("WAV", "*.wav"),
@@ -66,19 +78,68 @@ class StreamSoundboardWidget:
             volume=store.state.playback_volume,
         )
         self.player.set_mixer(self.mixer)
+        self.mixer.set_bgm_volume(store.state.bgm_volume)
+        self.mixer.set_se_volume(store.state.se_volume)
 
         self._listener_var = tk.StringVar(value=store.state.current_listener)
         self._status_var = tk.StringVar(value="準備完了")
         self._always_on_top_var = tk.BooleanVar(value=store.state.always_on_top)
         self._mix_enabled_var = tk.BooleanVar(value=store.state.mix_enabled)
         self._confirm_var = tk.BooleanVar(value=store.state.confirm_before_play)
+        self._bgm_repeat_var = tk.BooleanVar(value=store.state.bgm_repeat)
+        self._se_repeat_var = tk.BooleanVar(value=store.state.se_repeat)
         self._mic_mute_var = tk.BooleanVar(value=False)
-        self._mic_vol_var = tk.DoubleVar(value=store.state.mic_volume * 100)
-        self._play_vol_var = tk.DoubleVar(value=store.state.playback_volume * 100)
+        self._vol_guard = False
+        self._volume_fades: dict[str, dict] = {}
+        self._volume_fade_after: str | None = None
+        self._mic_vol_var = tk.IntVar(value=self._percent(store.state.mic_volume))
+        self._bgm_vol_var = tk.IntVar(value=self._percent(store.state.bgm_volume))
+        self._se_vol_var = tk.IntVar(value=self._percent(store.state.se_volume))
+        self._voice_var = tk.BooleanVar(value=store.state.voice_enabled)
+        self._voice_semi_var = tk.IntVar(value=int(round(store.state.voice_semitones)))
+        self._voice_formant_var = tk.IntVar(value=int(round(store.state.voice_formant)))
         self._input_var = tk.StringVar(value="")
         self._output_var = tk.StringVar(value="")
+        self._monitor_var = tk.StringVar(value="")
         self._slot_buttons: list[tk.Button] = []
+        self._kind_buttons: list[tk.Button] = []
+        self._loop_buttons: list[tk.Button] = []
+        self._volume_vars: list[tk.IntVar] = []
+        self._volume_spins: list[tk.Spinbox] = []
+        self._description_vars: list[tk.StringVar] = []
+        self._description_entries: list[tk.Entry] = []
+        self._end_description_vars: list[tk.StringVar] = []
+        self._end_description_entries: list[tk.Entry] = []
+        self._section_frame: tk.LabelFrame | None = None
+        self._slot_canvas: tk.Canvas | None = None
+        self._slot_window: int | None = None
+        self._slot_hit_targets: dict[tk.Widget, int] = {}
+        self._press: tuple[int, int, int] | None = None
+        self._drag_active = False
+        self._drag_index: int | None = None
+        self._drop_target: int | None = None
+        self._preset_buttons: dict[str, list[tk.Button]] = {"bgm": [], "se": []}
+        self._voice_buttons: list[tk.Button] = []
         self._context_index: Optional[int] = None
+        self._desc_guard = False
+        self._slot_vol_guard = False
+        self._preset_context_kind: Optional[str] = None
+        self._preset_context_index: Optional[int] = None
+        self._armed_slot: dict[str, int] = {}
+        self._playing_slots: dict[str, int] = {}
+        self._fading: dict[str, bool] = {"bgm": False, "se": False}
+        self._queued_play: dict[str, dict] = {}
+        self._switch_after: dict[str, str | None] = {"bgm": None, "se": None}
+        self._seek_drag: dict[str, bool] = {"bgm": False, "se": False}
+        self._seek_guard: dict[str, bool] = {"bgm": False, "se": False}
+        self._seek_vars: dict[str, tk.DoubleVar] = {
+            "bgm": tk.DoubleVar(value=0),
+            "se": tk.DoubleVar(value=0),
+        }
+        self._seek_scales: dict[str, tk.Scale] = {}
+        self._seek_labels: dict[str, tk.Label] = {}
+        self._repeat_buttons: dict[str, tk.Button] = {}
+        self._poll_after: str | None = None
         self._input_devices: list[DeviceInfo] = []
         self._output_devices: list[DeviceInfo] = []
 
@@ -90,18 +151,27 @@ class StreamSoundboardWidget:
         self._refresh_listener_combo()
         self._refresh_buttons()
         self._apply_always_on_top()
+        self._apply_voice_to_mixer()
         # デバイス列挙（~1s）は初回描画後に回し、ウィンドウ表示を優先する
         self._input_var.set("読込中…")
         self._output_var.set("読込中…")
+        self._monitor_var.set("読込中…")
         self._set_status("起動中…")
         self.root.after_idle(self._deferred_startup)
+        self.root.after_idle(self._fit_slot_areas)
+        self._poll_after = self.root.after(100, self._poll_transport)
 
     def _setup_window(self) -> None:
         self.root.title("Stream Soundboard")
-        self.root.geometry(f"{WINDOW_WIDTH}x{WINDOW_HEIGHT}")
-        self.root.minsize(240, 640)
+        self.root.minsize(680, 760)
         self.root.configure(bg=BG)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.root.update_idletasks()
+        screen_w = int(self.root.winfo_screenwidth())
+        screen_h = int(self.root.winfo_screenheight())
+        height = max(860, min(WINDOW_HEIGHT, screen_h - 48))
+        x = max(0, screen_w - WINDOW_WIDTH - 16)
+        self.root.geometry(f"{WINDOW_WIDTH}x{height}+{x}+16")
 
     def _build_menu(self) -> None:
         """メニューバー（ヘルプ）を構築。"""
@@ -219,9 +289,49 @@ class StreamSoundboardWidget:
     def _build_ui(self) -> None:
         pad = {"padx": 10, "pady": 3}
 
+        # --- リスナー（常に表示） ---
+        header = tk.Frame(self.root, bg=BG)
+        header.pack(fill="x", **pad)
+        self._label(header, "リスナー").pack(fill="x")
+        row = tk.Frame(header, bg=BG)
+        row.pack(fill="x", pady=(2, 0))
+        self.listener_combo = ttk.Combobox(
+            row, textvariable=self._listener_var, state="readonly", width=14
+        )
+        self.listener_combo.pack(side="left", fill="x", expand=True)
+        self.listener_combo.bind("<<ComboboxSelected>>", self._on_listener_selected)
+        for text, cmd in (("+", self._add_listener), ("−", self._remove_listener)):
+            tk.Button(
+                row,
+                text=text,
+                width=3,
+                command=cmd,
+                bg=BTN_BG,
+                fg="#e8ecf2",
+                relief="flat",
+                cursor="hand2",
+            ).pack(side="left", padx=(4 if text == "+" else 2, 0))
+
+        self._settings_toggle = tk.Button(
+            self.root,
+            text="設定を表示",
+            command=self._toggle_settings,
+            bg=BTN_BG,
+            fg="#c8cdd6",
+            relief="flat",
+            cursor="hand2",
+            font=("Segoe UI", 8),
+            anchor="w",
+            padx=8,
+        )
+        self._settings_toggle.pack(fill="x", padx=10, pady=(0, 2))
+
+        # 機器とボイスチェンジはたたんでおき、音声の選択欄を広くする
+        self._settings_frame = tk.Frame(self.root, bg=BG)
+
         # --- ミックスデバイス ---
-        devices = tk.Frame(self.root, bg=BG)
-        devices.pack(fill="x", **pad)
+        devices = tk.Frame(self._settings_frame, bg=BG)
+        devices.pack(fill="x", pady=(0, 4))
 
         self._label(devices, "マイク入力").pack(fill="x")
         self.input_combo = ttk.Combobox(
@@ -236,6 +346,13 @@ class StreamSoundboardWidget:
         )
         self.output_combo.pack(fill="x", pady=(1, 2))
         self.output_combo.bind("<<ComboboxSelected>>", self._on_devices_changed)
+
+        self._label(devices, "自分へのモニター（アプリ音だけ）").pack(fill="x")
+        self.monitor_combo = ttk.Combobox(
+            devices, textvariable=self._monitor_var, state="readonly", width=28
+        )
+        self.monitor_combo.pack(fill="x", pady=(1, 2))
+        self.monitor_combo.bind("<<ComboboxSelected>>", self._on_devices_changed)
 
         dev_btns = tk.Frame(devices, bg=BG)
         dev_btns.pack(fill="x", pady=(4, 0))
@@ -270,41 +387,21 @@ class StreamSoundboardWidget:
             font=("Segoe UI", 8),
         ).pack(side="left", padx=(4, 0))
 
-        # --- リスナー ---
-        header = tk.Frame(self.root, bg=BG)
-        header.pack(fill="x", **pad)
-        self._label(header, "リスナー").pack(fill="x")
-        row = tk.Frame(header, bg=BG)
-        row.pack(fill="x", pady=(2, 0))
-        self.listener_combo = ttk.Combobox(
-            row, textvariable=self._listener_var, state="readonly", width=14
-        )
-        self.listener_combo.pack(side="left", fill="x", expand=True)
-        self.listener_combo.bind("<<ComboboxSelected>>", self._on_listener_selected)
-        for text, cmd in (("+", self._add_listener), ("−", self._remove_listener)):
-            tk.Button(
-                row,
-                text=text,
-                width=3,
-                command=cmd,
-                bg=BTN_BG,
-                fg="#e8ecf2",
-                relief="flat",
-                cursor="hand2",
-            ).pack(side="left", padx=(4 if text == "+" else 2, 0))
+        # --- 再生中に使う操作 ---
+        self._live_controls = tk.Frame(self.root, bg=BG)
+        self._live_controls.pack(fill="x", **pad)
+        opts = self._live_controls
 
-        # --- オプション / 音量 ---
-        opts = tk.Frame(self.root, bg=BG)
-        opts.pack(fill="x", **pad)
-
+        check_row = tk.Frame(opts, bg=BG)
+        check_row.pack(fill="x")
         for text, var, cmd in (
-            ("常に最前面に表示", self._always_on_top_var, self._toggle_always_on_top),
-            ("ミックス出力", self._mix_enabled_var, self._toggle_mix_enabled),
-            ("再生前に確認", self._confirm_var, self._toggle_confirm),
-            ("マイクミュート", self._mic_mute_var, self._toggle_mic_mute),
+            ("最前面", self._always_on_top_var, self._toggle_always_on_top),
+            ("ミックス", self._mix_enabled_var, self._toggle_mix_enabled),
+            ("再生確認", self._confirm_var, self._toggle_confirm),
+            ("ミュート", self._mic_mute_var, self._toggle_mic_mute),
         ):
             tk.Checkbutton(
-                opts,
+                check_row,
                 text=text,
                 variable=var,
                 command=cmd,
@@ -314,11 +411,12 @@ class StreamSoundboardWidget:
                 activebackground=BG,
                 activeforeground="#e8ecf2",
                 font=("Segoe UI", 8),
-            ).pack(anchor="w")
+            ).pack(side="left", padx=(0, 6))
 
         for label, var, handler in (
             ("マイク", self._mic_vol_var, self._on_mic_volume),
-            ("BGM/SE", self._play_vol_var, self._on_play_volume),
+            ("BGM", self._bgm_vol_var, self._on_bgm_volume),
+            ("SE", self._se_vol_var, self._on_se_volume),
         ):
             vol_row = tk.Frame(opts, bg=BG)
             vol_row.pack(fill="x", pady=(2, 0))
@@ -329,6 +427,7 @@ class StreamSoundboardWidget:
                 vol_row,
                 from_=0,
                 to=100,
+                resolution=1,
                 orient="horizontal",
                 variable=var,
                 command=handler,
@@ -336,11 +435,283 @@ class StreamSoundboardWidget:
                 fg=FG,
                 highlightthickness=0,
                 troughcolor=BTN_BG,
-                length=160,
                 showvalue=False,
             ).pack(side="left", fill="x", expand=True, padx=(4, 0))
+            spin = tk.Spinbox(
+                vol_row,
+                from_=0,
+                to=100,
+                increment=1,
+                textvariable=var,
+                width=5,
+                command=handler,
+                bg=BTN_BG,
+                fg="#e8ecf2",
+                buttonbackground=BTN_BG,
+                insertbackground="#e8ecf2",
+                relief="flat",
+                justify="right",
+                font=("Segoe UI", 9),
+            )
+            spin.pack(side="left", padx=(6, 0))
+            spin.bind("<Return>", lambda e, fn=handler: self._on_volume_entry(e, fn))
+            spin.bind("<FocusOut>", lambda e, fn=handler: self._on_volume_entry(e, fn))
 
-        # --- スロット ---
+        voice = tk.Frame(self._settings_frame, bg=BG)
+        voice.pack(fill="x", pady=(8, 0))
+        tk.Checkbutton(
+            voice,
+            text="ボイスチェンジ（マイクだけ）",
+            variable=self._voice_var,
+            command=self._toggle_voice,
+            fg=FG,
+            bg=BG,
+            selectcolor=BTN_BG,
+            activebackground=BG,
+            activeforeground="#e8ecf2",
+            font=("Segoe UI", 8),
+        ).pack(anchor="w")
+        voice_row = tk.Frame(voice, bg=BG)
+        voice_row.pack(fill="x", pady=(2, 0))
+        for key, label, _semi, _formant, _mode, _enabled in VOICE_PRESETS:
+            btn = tk.Button(
+                voice_row,
+                text=label,
+                font=("Segoe UI", 8),
+                bg="#2a3140",
+                fg="#8a93a3",
+                activebackground="#3d4660",
+                activeforeground="#ffffff",
+                relief="flat",
+                bd=0,
+                padx=4,
+                pady=3,
+                cursor="hand2",
+                command=lambda k=key: self._apply_voice_preset(k),
+            )
+            btn.pack(side="left", fill="x", expand=True, padx=(0 if key == "off" else 3, 0))
+            self._voice_buttons.append(btn)
+        semi_row = tk.Frame(voice, bg=BG)
+        semi_row.pack(fill="x", pady=(2, 0))
+        tk.Label(
+            semi_row, text="音程", fg=FG_DIM, bg=BG, font=("Segoe UI", 8), width=6
+        ).pack(side="left")
+        tk.Scale(
+            semi_row,
+            from_=-12,
+            to=12,
+            resolution=1,
+            orient="horizontal",
+            variable=self._voice_semi_var,
+            command=self._on_voice_semitones,
+            bg=BG,
+            fg=FG,
+            highlightthickness=0,
+            troughcolor=BTN_BG,
+            showvalue=False,
+        ).pack(side="left", fill="x", expand=True, padx=(4, 0))
+        semi_spin = tk.Spinbox(
+            semi_row,
+            from_=-12,
+            to=12,
+            increment=1,
+            textvariable=self._voice_semi_var,
+            width=5,
+            command=self._on_voice_semitones,
+            bg=BTN_BG,
+            fg="#e8ecf2",
+            buttonbackground=BTN_BG,
+            insertbackground="#e8ecf2",
+            relief="flat",
+            justify="right",
+            font=("Segoe UI", 9),
+        )
+        semi_spin.pack(side="left", padx=(6, 0))
+        semi_spin.bind("<Return>", lambda e: self._on_voice_semitones())
+        semi_spin.bind("<FocusOut>", lambda e: self._on_voice_semitones())
+        tk.Label(
+            semi_row, text="半音", fg=FG_DIM, bg=BG, font=("Segoe UI", 8)
+        ).pack(side="left", padx=(4, 0))
+        formant_row = tk.Frame(voice, bg=BG)
+        formant_row.pack(fill="x", pady=(2, 0))
+        tk.Label(
+            formant_row, text="声質", fg=FG_DIM, bg=BG, font=("Segoe UI", 8), width=6
+        ).pack(side="left")
+        tk.Scale(
+            formant_row,
+            from_=-12,
+            to=12,
+            resolution=1,
+            orient="horizontal",
+            variable=self._voice_formant_var,
+            command=self._on_voice_formant,
+            bg=BG,
+            fg=FG,
+            highlightthickness=0,
+            troughcolor=BTN_BG,
+            showvalue=False,
+        ).pack(side="left", fill="x", expand=True, padx=(4, 0))
+        formant_spin = tk.Spinbox(
+            formant_row,
+            from_=-12,
+            to=12,
+            increment=1,
+            textvariable=self._voice_formant_var,
+            width=5,
+            command=self._on_voice_formant,
+            bg=BTN_BG,
+            fg="#e8ecf2",
+            buttonbackground=BTN_BG,
+            insertbackground="#e8ecf2",
+            relief="flat",
+            justify="right",
+            font=("Segoe UI", 9),
+        )
+        formant_spin.pack(side="left", padx=(6, 0))
+        formant_spin.bind("<Return>", lambda e: self._on_voice_formant())
+        formant_spin.bind("<FocusOut>", lambda e: self._on_voice_formant())
+        tk.Label(
+            formant_row,
+            text="太く← →細く",
+            fg=FG_DIM,
+            bg=BG,
+            font=("Segoe UI", 8),
+        ).pack(side="left", padx=(4, 0))
+        self._refresh_voice_buttons()
+
+        self._label(
+            self._live_controls, "音量パターン（クリックで適用 / 右クリックで記録）"
+        ).pack(fill="x", pady=(8, 0))
+        self._preset_menu = tk.Menu(self.root, tearoff=0)
+        self._preset_menu.add_command(
+            label="現在の音量を記録", command=self._menu_record_preset
+        )
+        self._preset_menu.add_command(
+            label="名前を変更…", command=self._menu_rename_preset
+        )
+        self._preset_menu.add_separator()
+        self._preset_menu.add_command(label="記録を消す", command=self._menu_clear_preset)
+        for kind, title in (("bgm", "BGM"), ("se", "SE")):
+            preset_row = tk.Frame(self._live_controls, bg=BG)
+            preset_row.pack(fill="x", pady=(2, 0))
+            tk.Label(
+                preset_row,
+                text=title,
+                fg=FG,
+                bg=BG,
+                font=("Segoe UI", 9),
+                width=4,
+                anchor="w",
+            ).pack(side="left")
+            for i in range(PRESET_COUNT):
+                btn = tk.Button(
+                    preset_row,
+                    text=str(i + 1),
+                    font=("Segoe UI", 8),
+                    bg="#2a3140",
+                    fg="#8a93a3",
+                    activebackground="#3d4660",
+                    activeforeground="#ffffff",
+                    relief="flat",
+                    bd=0,
+                    padx=4,
+                    pady=4,
+                    cursor="hand2",
+                    command=lambda idx=i, k=kind: self._apply_volume_preset(k, idx),
+                )
+                btn.pack(side="left", fill="x", expand=True, padx=(0 if i == 0 else 3, 0))
+                btn.bind(
+                    "<Button-3>",
+                    lambda e, idx=i, k=kind: self._on_preset_right_click(e, k, idx),
+                )
+                btn.bind(
+                    "<Button-2>",
+                    lambda e, idx=i, k=kind: self._on_preset_right_click(e, k, idx),
+                )
+                self._preset_buttons[kind].append(btn)
+        self._refresh_preset_buttons()
+
+        transport = tk.Frame(self._live_controls, bg=BG)
+        transport.pack(fill="x", pady=(8, 0))
+        for kind, title, repeat_cmd in (
+            ("bgm", "BGM", self._toggle_bgm_repeat),
+            ("se", "SE", self._toggle_se_repeat),
+        ):
+            row = tk.Frame(transport, bg=BG)
+            row.pack(fill="x", pady=(4, 0))
+            tk.Label(
+                row, text=title, fg=FG, bg=BG, font=("Segoe UI", 9), width=4, anchor="w"
+            ).pack(side="left")
+            tk.Button(
+                row,
+                text="再生",
+                command=lambda k=kind: self._play_kind(k),
+                bg="#2a4050",
+                fg="#e8ecf2",
+                relief="flat",
+                cursor="hand2",
+                font=("Segoe UI", 9),
+                width=6,
+            ).pack(side="left", padx=(4, 0))
+            tk.Button(
+                row,
+                text="停止",
+                command=lambda k=kind: self._stop_kind(k),
+                bg="#4a3038",
+                fg="#f0d0d8",
+                relief="flat",
+                cursor="hand2",
+                font=("Segoe UI", 9),
+                width=6,
+            ).pack(side="left", padx=(4, 0))
+            repeat_btn = tk.Button(
+                row,
+                text="↻",
+                command=repeat_cmd,
+                font=("Segoe UI Symbol", 13),
+                relief="flat",
+                bd=0,
+                width=2,
+                cursor="hand2",
+            )
+            repeat_btn.pack(side="left", padx=(4, 0))
+            self._repeat_buttons[kind] = repeat_btn
+            time_label = tk.Label(
+                row,
+                text="0:00 / 0:00",
+                fg=FG_DIM,
+                bg=BG,
+                font=("Segoe UI", 8),
+                width=12,
+                anchor="e",
+            )
+            time_label.pack(side="right")
+            self._seek_labels[kind] = time_label
+            scale = tk.Scale(
+                row,
+                from_=0,
+                to=SEEK_MAX,
+                orient="horizontal",
+                showvalue=False,
+                variable=self._seek_vars[kind],
+                command=lambda value, k=kind: self._on_seek_moved(k, value),
+                bg=BG,
+                fg=FG_DIM,
+                troughcolor="#2a3140",
+                activebackground="#8eb4d4",
+                highlightthickness=0,
+                bd=0,
+                sliderlength=12,
+                width=10,
+                cursor="hand2",
+            )
+            scale.pack(side="left", fill="x", expand=True, padx=(8, 4))
+            scale.bind("<ButtonPress-1>", lambda _e, k=kind: self._begin_seek(k))
+            scale.bind("<ButtonRelease-1>", lambda _e, k=kind: self._end_seek(k))
+            self._seek_scales[kind] = scale
+            self._paint_repeat(kind)
+
+        # --- スロット（40枠。先頭アイコンで BGM / SE を区別） ---
         body = tk.Frame(self.root, bg=BG)
         body.pack(fill="both", expand=True, padx=10, pady=4)
 
@@ -351,48 +722,21 @@ class StreamSoundboardWidget:
         self._context_menu.add_command(
             label="ラベルを変更…", command=self._menu_rename
         )
+        self._context_menu.add_command(
+            label="説明を編集…", command=self._menu_edit_description
+        )
+        self._context_menu.add_command(label="BGMにする", command=self._menu_set_bgm)
+        self._context_menu.add_command(label="SEにする", command=self._menu_set_se)
+        self._context_menu.add_command(label="ループを切り替える", command=self._menu_toggle_loop)
         self._context_menu.add_separator()
         self._context_menu.add_command(label="割当を削除", command=self._menu_clear)
         self._context_menu.add_separator()
         self._context_menu.add_command(label="再生を停止", command=self._stop_playback)
 
-        for i in range(SLOT_COUNT):
-            btn = tk.Button(
-                body,
-                text=f"スロット {i + 1}",
-                anchor="w",
-                justify="left",
-                font=("Segoe UI", 10),
-                bg="#2a3140",
-                fg="#e8ecf2",
-                activebackground="#3d4660",
-                activeforeground="#ffffff",
-                relief="flat",
-                bd=0,
-                padx=12,
-                pady=6,
-                cursor="hand2",
-                wraplength=WINDOW_WIDTH - 40,
-            )
-            btn.pack(fill="x", pady=2, ipady=1)
-            btn.bind("<Button-1>", lambda e, idx=i: self._on_left_click(idx))
-            btn.bind("<Button-3>", lambda e, idx=i: self._on_right_click(e, idx))
-            btn.bind("<Button-2>", lambda e, idx=i: self._on_right_click(e, idx))
-            btn.configure(command=lambda: None)
-            self._slot_buttons.append(btn)
+        self._build_slot_list(body)
 
         footer = tk.Frame(self.root, bg=BG)
         footer.pack(fill="x", padx=10, pady=(0, 8))
-        tk.Button(
-            footer,
-            text="再生停止",
-            command=self._stop_playback,
-            bg="#4a3038",
-            fg="#f0d0d8",
-            relief="flat",
-            cursor="hand2",
-            font=("Segoe UI", 9),
-        ).pack(fill="x", pady=(0, 4))
         tk.Label(
             footer,
             textvariable=self._status_var,
@@ -404,12 +748,287 @@ class StreamSoundboardWidget:
         ).pack(fill="x")
         tk.Label(
             footer,
-            text="左クリック:再生 / 右クリック:設定",
+            text="先頭のアイコン:BGM/SE / ↻:ループ / 数値:その枠の初期音量 / 左クリック:再生 / ドラッグ:並べ替え",
             fg="#5a6474",
             bg=BG,
             font=("Segoe UI", 7),
             anchor="w",
         ).pack(fill="x", pady=(2, 0))
+
+    def _build_slot_list(self, parent: tk.Frame) -> None:
+        """スロットを1つの一覧にする。先頭のアイコンで BGM と SE を切り替える。"""
+        section = tk.LabelFrame(
+            parent,
+            text=f"音声  0/{SLOT_COUNT}",
+            bg=BG,
+            fg="#c5d0e0",
+            font=("Segoe UI", 9, "bold"),
+            labelanchor="nw",
+            bd=1,
+            relief="solid",
+            highlightthickness=0,
+        )
+        section.pack(fill="both", expand=True, pady=(6, 0))
+        self._section_frame = section
+
+        canvas = tk.Canvas(section, bg=BG, highlightthickness=0, bd=0, height=640)
+        scroll = ttk.Scrollbar(section, orient="vertical", command=canvas.yview)
+        inner = tk.Frame(canvas, bg=BG)
+        window_id = canvas.create_window((0, 0), window=inner, anchor="nw")
+
+        def _on_inner(_event: object = None) -> None:
+            canvas.configure(scrollregion=canvas.bbox("all"))
+
+        def _on_canvas(event: tk.Event) -> None:
+            canvas.itemconfigure(window_id, width=event.width)
+            self._fit_slot_buttons(event.width)
+
+        inner.bind("<Configure>", _on_inner)
+        canvas.bind("<Configure>", _on_canvas)
+        canvas.configure(yscrollcommand=scroll.set)
+        canvas.pack(side="left", fill="both", expand=True, padx=(6, 0), pady=4)
+        scroll.pack(side="right", fill="y", pady=4)
+        self._slot_canvas = canvas
+        self._slot_window = window_id
+
+        def _wheel(event: tk.Event) -> None:
+            canvas.yview_scroll(int(-event.delta / 120), "units")
+
+        def _bind_wheel(_event: object) -> None:
+            canvas.bind_all("<MouseWheel>", _wheel)
+
+        def _unbind_wheel(_event: object) -> None:
+            canvas.unbind_all("<MouseWheel>")
+
+        for widget in (canvas, inner, section):
+            widget.bind("<Enter>", _bind_wheel)
+            widget.bind("<Leave>", _unbind_wheel)
+
+        header = tk.Frame(inner, bg=BG)
+        header.pack(fill="x", pady=(0, 2))
+        header.columnconfigure(3, weight=3)
+        header.columnconfigure(5, weight=2)
+        tk.Label(
+            header, text="種別", fg=FG_DIM, bg=BG, font=("Segoe UI", 8), anchor="w"
+        ).grid(row=0, column=0, sticky="w")
+        tk.Label(
+            header, text="↻", fg=FG_DIM, bg=BG, font=("Segoe UI", 8), anchor="w"
+        ).grid(row=0, column=1, sticky="w", padx=(4, 0))
+        tk.Label(
+            header, text="音量", fg=FG_DIM, bg=BG, font=("Segoe UI", 8), anchor="w"
+        ).grid(row=0, column=2, sticky="w", padx=(4, 0))
+        tk.Label(
+            header, text="音声", fg=FG_DIM, bg=BG, font=("Segoe UI", 8), anchor="w"
+        ).grid(row=0, column=3, sticky="ew", padx=(6, 0))
+        tk.Label(
+            header,
+            text="開始 / 終了",
+            fg=FG_DIM,
+            bg=BG,
+            font=("Segoe UI", 8),
+            anchor="w",
+        ).grid(row=0, column=5, sticky="ew", padx=(4, 2))
+
+        for i in range(SLOT_COUNT):
+            row = tk.Frame(inner, bg=BG)
+            row.pack(fill="x", pady=2)
+            row.columnconfigure(3, weight=3)
+            row.columnconfigure(5, weight=2)
+            kind_btn = tk.Button(
+                row,
+                text="◆",
+                font=("Segoe UI Symbol", 14),
+                bg="#3d4f78",
+                fg="#f4f7fb",
+                activebackground="#4d628f",
+                activeforeground="#ffffff",
+                relief="flat",
+                bd=0,
+                width=3,
+                padx=2,
+                pady=8,
+                cursor="hand2",
+                command=lambda idx=i: self._toggle_slot_kind(idx),
+            )
+            kind_btn.grid(row=0, column=0, rowspan=2, sticky="nsew", padx=(0, 4))
+            loop_btn = tk.Button(
+                row,
+                text="↻",
+                font=("Segoe UI Symbol", 13),
+                bg=LOOP_OFF_BG,
+                fg="#6a7384",
+                activebackground="#3a4254",
+                activeforeground="#c8cdd6",
+                relief="flat",
+                bd=0,
+                width=2,
+                padx=2,
+                pady=8,
+                cursor="hand2",
+                command=lambda idx=i: self._toggle_slot_loop(idx),
+            )
+            loop_btn.grid(row=0, column=1, rowspan=2, sticky="nsew", padx=(0, 4))
+            vol_var = tk.IntVar(value=100)
+            vol_spin = tk.Spinbox(
+                row,
+                from_=0,
+                to=100,
+                increment=5,
+                textvariable=vol_var,
+                width=4,
+                bg="#242833",
+                fg="#e8ecf2",
+                buttonbackground="#2a3140",
+                insertbackground="#e8ecf2",
+                relief="flat",
+                font=("Segoe UI", 10),
+                justify="right",
+            )
+            vol_spin.grid(row=0, column=2, rowspan=2, sticky="nsew", padx=(0, 4))
+            vol_var.trace_add(
+                "write",
+                lambda *_args, idx=i: self._on_slot_volume(idx),
+            )
+            vol_spin.bind("<FocusOut>", lambda _e, idx=i: self._commit_slot_volume(idx))
+            vol_spin.bind("<Return>", lambda _e, idx=i: self._commit_slot_volume(idx))
+            vol_spin.bind("<Button-3>", lambda e, idx=i: self._on_right_click(e, idx))
+            btn = tk.Button(
+                row,
+                text=f"枠 {i + 1}",
+                anchor="w",
+                justify="left",
+                font=("Segoe UI", 11),
+                bg="#2a3140",
+                fg="#e8ecf2",
+                activebackground="#3d4660",
+                activeforeground="#ffffff",
+                relief="flat",
+                bd=0,
+                padx=10,
+                pady=8,
+                cursor="hand2",
+                wraplength=420,
+            )
+            btn.grid(row=0, column=3, rowspan=2, sticky="nsew", padx=(0, 6))
+            btn.configure(command=lambda: None)
+            start_label = tk.Label(
+                row, text="開始", fg=FG_DIM, bg=BG, font=("Segoe UI", 8), width=4, anchor="e"
+            )
+            end_label = tk.Label(
+                row, text="終了", fg=FG_DIM, bg=BG, font=("Segoe UI", 8), width=4, anchor="e"
+            )
+            start_label.grid(row=0, column=4, sticky="e", padx=(0, 4))
+            end_label.grid(row=1, column=4, sticky="e", padx=(0, 4), pady=(2, 0))
+            var = tk.StringVar()
+            end_var = tk.StringVar()
+            entry = self._make_note_entry(row, var)
+            end_entry = self._make_note_entry(row, end_var)
+            entry.grid(row=0, column=5, sticky="nsew", padx=(0, 2))
+            end_entry.grid(row=1, column=5, sticky="nsew", padx=(0, 2), pady=(2, 0))
+            var.trace_add(
+                "write",
+                lambda *_args, idx=i: self._on_description_edited(idx),
+            )
+            end_var.trace_add(
+                "write",
+                lambda *_args, idx=i: self._on_end_description_edited(idx),
+            )
+            btn.bind(
+                "<ButtonPress-1>",
+                lambda e, idx=i: self._on_slot_press(e, idx),
+            )
+            btn.bind("<B1-Motion>", self._on_slot_motion)
+            btn.bind("<ButtonRelease-1>", self._on_slot_release)
+            btn.bind("<Button-3>", lambda e, idx=i: self._on_right_click(e, idx))
+            btn.bind("<Button-2>", lambda e, idx=i: self._on_right_click(e, idx))
+            kind_btn.bind("<Button-3>", lambda e, idx=i: self._on_right_click(e, idx))
+            loop_btn.bind("<Button-3>", lambda e, idx=i: self._on_right_click(e, idx))
+            for target in (entry, end_entry, start_label, end_label):
+                target.bind(
+                    "<Button-3>",
+                    lambda e, idx=i: self._on_right_click(e, idx),
+                )
+            row.bind("<Enter>", _bind_wheel)
+            row.bind("<Leave>", _unbind_wheel)
+            for target in (kind_btn, loop_btn, vol_spin, btn, entry, end_entry, start_label, end_label, row):
+                self._slot_hit_targets[target] = i
+            self._kind_buttons.append(kind_btn)
+            self._loop_buttons.append(loop_btn)
+            self._volume_vars.append(vol_var)
+            self._volume_spins.append(vol_spin)
+            self._slot_buttons.append(btn)
+            self._description_vars.append(var)
+            self._description_entries.append(entry)
+            self._end_description_vars.append(end_var)
+            self._end_description_entries.append(end_entry)
+
+    def _toggle_settings(self) -> None:
+        """機器とボイスチェンジの表示を切り替える。音量パターンは隠さない。"""
+        if self._settings_frame.winfo_ismapped():
+            self._settings_frame.pack_forget()
+            self._settings_toggle.configure(text="設定を表示")
+        else:
+            self._settings_frame.pack(
+                fill="x", padx=10, pady=(0, 2), before=self._live_controls
+            )
+            self._settings_toggle.configure(text="設定を隠す")
+        self.root.after_idle(self._fit_slot_areas)
+
+    def _fit_slot_areas(self) -> None:
+        """選択欄をキャンバス幅いっぱいに広げる。"""
+        canvas = self._slot_canvas
+        if canvas is None:
+            return
+        try:
+            width = int(canvas.winfo_width())
+        except tk.TclError:
+            return
+        if width <= 1:
+            return
+        if self._slot_window is not None:
+            canvas.itemconfigure(self._slot_window, width=width)
+        self._fit_slot_buttons(width)
+
+    def _fit_slot_buttons(self, width: int) -> None:
+        wrap = max(180, int(width * 0.5))
+        for btn in self._slot_buttons:
+            btn.configure(wraplength=wrap)
+
+    def _slot_title(self, index: int, kind: str | None = None) -> str:
+        del kind
+        return f"枠 {index + 1}"
+
+    def _make_note_entry(self, parent: tk.Widget, variable: tk.StringVar) -> tk.Entry:
+        return tk.Entry(
+            parent,
+            textvariable=variable,
+            bg="#242833",
+            fg="#e8ecf2",
+            insertbackground="#e8ecf2",
+            disabledbackground="#242833",
+            disabledforeground="#8a93a3",
+            relief="flat",
+            font=("Segoe UI", 10),
+            width=18,
+        )
+
+    def _on_description_edited(self, index: int) -> None:
+        if self._desc_guard:
+            return
+        if index >= len(self._description_vars):
+            return
+        text = self._description_vars[index].get()
+        self.store.set_slot_description(index, text)
+        self._schedule_save("_desc_save_after")
+
+    def _on_end_description_edited(self, index: int) -> None:
+        if self._desc_guard:
+            return
+        if index >= len(self._end_description_vars):
+            return
+        text = self._end_description_vars[index].get()
+        self.store.set_slot_end_description(index, text)
+        self._schedule_save("_desc_save_after")
 
     # ------------------------------------------------------------------
     # デバイス / ミックス
@@ -428,6 +1047,7 @@ class StreamSoundboardWidget:
         except Exception as exc:
             self._input_var.set("")
             self._output_var.set("")
+            self._monitor_var.set(MONITOR_OFF)
             messagebox.showerror("デバイス取得失敗", str(exc), parent=self.root)
             return
 
@@ -435,6 +1055,7 @@ class StreamSoundboardWidget:
         out_names = [d.name for d in self._output_devices]
         self.input_combo["values"] = in_names
         self.output_combo["values"] = out_names
+        self.monitor_combo["values"] = [MONITOR_OFF, *out_names]
 
         saved_in = self.store.state.input_device_name
         saved_out = self.store.state.output_device_name
@@ -459,7 +1080,38 @@ class StreamSoundboardWidget:
                     default_out.name if default_out else (out_names[0] if out_names else "")
                 )
 
+        self._apply_monitor_selection(out_names)
         self._set_status("デバイス一覧を更新")
+
+    def _apply_monitor_selection(self, out_names: list[str]) -> None:
+        """保存済み、なければケーブル以外の普段の出力を選ぶ。"""
+        mix_out = self._output_var.get()
+        saved = self.store.state.monitor_device_name
+        if saved == MONITOR_OFF:
+            self._monitor_var.set(MONITOR_OFF)
+            return
+        if saved and saved in out_names and saved != mix_out and not self._is_cable_name(saved):
+            self._monitor_var.set(saved)
+            return
+        self._monitor_var.set(self._default_monitor_name(out_names, mix_out))
+
+    @staticmethod
+    def _is_cable_name(name: str) -> bool:
+        return "cable" in name.casefold()
+
+    def _default_monitor_name(self, out_names: list[str], mix_out: str) -> str:
+        """普段聞こえている出力。仮想ケーブルとミックス出力は避ける。"""
+
+        def usable(name: str) -> bool:
+            return bool(name) and name != mix_out and not self._is_cable_name(name)
+
+        default_out = get_default_output_device()
+        if default_out and usable(default_out.name) and default_out.name in out_names:
+            return default_out.name
+        for name in out_names:
+            if usable(name):
+                return name
+        return MONITOR_OFF
 
     def _resolve_device_index(
         self, name: str, devices: list[DeviceInfo]
@@ -472,6 +1124,7 @@ class StreamSoundboardWidget:
     def _on_devices_changed(self, _event=None) -> None:
         self.store.set_input_device_name(self._input_var.get())
         self.store.set_output_device_name(self._output_var.get())
+        self.store.set_monitor_device_name(self._monitor_var.get())
         self.store.save()
         if self.mixer.is_running() and self.store.state.mix_enabled:
             self._start_mix()
@@ -488,15 +1141,34 @@ class StreamSoundboardWidget:
                 parent=self.root,
             )
             return
+        mon_name = self._monitor_var.get()
+        mon_idx = self._resolve_device_index(mon_name, self._output_devices)
+        if mon_idx == out_idx or self._is_cable_name(mon_name):
+            mon_idx = None
         try:
             self.mixer.set_mic_volume(self.store.state.mic_volume)
-            self.mixer.set_playback_volume(self.store.state.playback_volume)
+            self.mixer.set_bgm_volume(self.store.state.bgm_volume)
+            self.mixer.set_se_volume(self.store.state.se_volume)
             self.mixer.set_mic_muted(bool(self._mic_mute_var.get()))
-            self.mixer.start(in_idx, out_idx)
+            self._apply_voice_to_mixer()
+            self.mixer.start(in_idx, out_idx, monitor_device=mon_idx)
+            self.store.set_monitor_device_name(mon_name)
             self.store.state.mix_enabled = True
             self._mix_enabled_var.set(True)
             self.store.save()
-            self._set_status("ミックス稼働中")
+            if mon_idx is None:
+                self._set_status("ミックス稼働中")
+            elif self.mixer.monitor_error:
+                messagebox.showwarning(
+                    "モニター開始失敗",
+                    "通話へのミックスは開始しました。\n"
+                    "自分のスピーカーへのコピーだけ失敗しています。\n\n"
+                    + self.mixer.monitor_error,
+                    parent=self.root,
+                )
+                self._set_status("ミックス稼働中（モニターなし）")
+            else:
+                self._set_status(f"ミックス稼働中 / 耳は再生中だけ: {mon_name}")
         except AudioMixerError as exc:
             messagebox.showerror("ミックス開始失敗", str(exc), parent=self.root)
             self._set_status("ミックス失敗")
@@ -518,21 +1190,466 @@ class StreamSoundboardWidget:
         self.mixer.set_mic_muted(bool(self._mic_mute_var.get()))
         self._set_status("マイクミュート" if self._mic_mute_var.get() else "マイクON")
 
+    def _toggle_bgm_repeat(self) -> None:
+        self._toggle_armed_loop("bgm")
+
+    def _toggle_se_repeat(self) -> None:
+        self._toggle_armed_loop("se")
+
+    def _toggle_armed_loop(self, kind: str) -> None:
+        """上の ↻ は、次に再生するその種類の枠だけ切り替える。"""
+        index = self._slot_for_kind(kind)
+        if index is None:
+            label = "BGM" if kind == "bgm" else "SE"
+            self._set_status(f"{label}のスロットがありません")
+            return
+        self._toggle_slot_loop(index)
+
+    def _toggle_slot_loop(self, index: int) -> None:
+        slots = self.store.get_slots()
+        if index < 0 or index >= len(slots):
+            return
+        enabled = self.store.set_slot_loop(index, not slots[index].loop)
+        self.store.save()
+        self._refresh_buttons()
+        state = "ON" if enabled else "OFF"
+        self._set_status(f"枠 {index + 1} のループ: {state}")
+
+    def _on_slot_volume(self, index: int) -> None:
+        if self._slot_vol_guard:
+            return
+        if index < 0 or index >= len(self._volume_vars):
+            return
+        try:
+            percent = int(self._volume_vars[index].get())
+        except (tk.TclError, ValueError):
+            return
+        percent = max(0, min(100, percent))
+        self.store.set_slot_volume(index, percent / 100.0)
+        self._apply_live_slot_gain(index)
+        self._schedule_save("_slot_vol_save_after")
+
+    def _commit_slot_volume(self, index: int) -> None:
+        self._on_slot_volume(index)
+        if index < 0 or index >= len(self._volume_vars):
+            return
+        percent = self._percent(self.store.get_slots()[index].volume)
+        self._slot_vol_guard = True
+        try:
+            if self._volume_vars[index].get() != percent:
+                self._volume_vars[index].set(percent)
+        except tk.TclError:
+            pass
+        finally:
+            self._slot_vol_guard = False
+
+    def _apply_live_slot_gain(self, index: int) -> None:
+        """再生中の枠なら、上の BGM / SE バーをその初期音量に合わせる。"""
+        self._apply_slot_volume_to_bar(index, only_if_playing=True)
+
+    def _apply_slot_volume_to_bar(self, index: int, *, only_if_playing: bool) -> None:
+        slots = self.store.get_slots()
+        if index < 0 or index >= len(slots):
+            return
+        slot = slots[index]
+        if only_if_playing and self._playing_slots.get(slot.kind) != index:
+            return
+        volume = float(slot.volume)
+        self._cancel_volume_fade(slot.kind)
+        self._vol_guard = True
+        try:
+            if slot.kind == "bgm":
+                self._bgm_vol_var.set(self._percent(volume))
+            else:
+                self._se_vol_var.set(self._percent(volume))
+        finally:
+            self._vol_guard = False
+        if slot.kind == "bgm":
+            self.store.set_bgm_volume(volume)
+            self.mixer.set_bgm_volume(volume)
+        else:
+            self.store.set_se_volume(volume)
+            self.mixer.set_se_volume(volume)
+            self.player.volume = volume
+        self._schedule_save("_channel_vol_save_after")
+
+    def _paint_repeat(self, kind: str) -> None:
+        btn = self._repeat_buttons.get(kind)
+        if btn is None:
+            return
+        self._paint_loop_button(btn, self._loop_of_kind(kind))
+
+    def _paint_loop_button(self, btn: tk.Button, on: bool) -> None:
+        if on:
+            btn.configure(
+                bg=LOOP_ON_BG,
+                fg="#e7ffef",
+                activebackground="#3d8060",
+                activeforeground="#ffffff",
+            )
+        else:
+            btn.configure(
+                bg=LOOP_OFF_BG,
+                fg="#6a7384",
+                activebackground="#3a4254",
+                activeforeground="#c8cdd6",
+            )
+
+    def _loop_of_kind(self, kind: str) -> bool:
+        index = self._slot_for_kind(kind)
+        if index is None:
+            return False
+        return bool(self.store.get_slots()[index].loop)
+
+    def _apply_voice_to_mixer(self) -> None:
+        self.mixer.set_voice(
+            enabled=bool(self._voice_var.get()),
+            semitones=float(self._voice_semi_var.get()),
+            formant=float(self._voice_formant_var.get()),
+            mode=self.store.state.voice_mode,
+        )
+
+    def _refresh_voice_buttons(self) -> None:
+        enabled = bool(self._voice_var.get())
+        mode = self.store.state.voice_mode
+        semi = int(self._voice_semi_var.get())
+        formant = int(self._voice_formant_var.get())
+        for btn, (key, _label, preset_semi, preset_formant, preset_mode, preset_on) in zip(
+            self._voice_buttons, VOICE_PRESETS
+        ):
+            active = False
+            if key == "off":
+                active = not enabled
+            elif enabled and preset_mode == "robot":
+                active = mode == "robot"
+            elif enabled and mode == "pitch":
+                active = (
+                    preset_on
+                    and abs(semi - int(preset_semi)) < 1
+                    and abs(formant - int(preset_formant)) < 1
+                )
+            if active:
+                btn.configure(bg="#2a4050", fg="#e8ecf2")
+            else:
+                btn.configure(bg="#2a3140", fg="#8a93a3")
+
+    def _toggle_voice(self) -> None:
+        enabled = self.store.set_voice_enabled(bool(self._voice_var.get()))
+        if not enabled:
+            self.store.set_voice_mode("pitch")
+        self._apply_voice_to_mixer()
+        self.store.save()
+        self._refresh_voice_buttons()
+        self._set_status("ボイスチェンジ: ON" if enabled else "ボイスチェンジ: OFF")
+
+    def _on_voice_semitones(self, _value=None) -> None:
+        if self._vol_guard:
+            return
+        try:
+            current = int(round(float(self._voice_semi_var.get())))
+        except (tk.TclError, TypeError, ValueError):
+            current = None
+        semi = current if current is not None else int(round(self.store.state.voice_semitones))
+        semi = max(-12, min(12, semi))
+        if current != semi:
+            self._vol_guard = True
+            try:
+                self._voice_semi_var.set(semi)
+            finally:
+                self._vol_guard = False
+        self.store.set_voice_semitones(semi)
+        if self.store.state.voice_mode == "robot":
+            self.store.set_voice_mode("pitch")
+        if semi != 0 and not self._voice_var.get():
+            self._voice_var.set(True)
+            self.store.set_voice_enabled(True)
+        self._apply_voice_to_mixer()
+        self._schedule_save("_voice_save_after")
+        self._refresh_voice_buttons()
+
+    def _on_voice_formant(self, _value=None) -> None:
+        if self._vol_guard:
+            return
+        try:
+            current = int(round(float(self._voice_formant_var.get())))
+        except (tk.TclError, TypeError, ValueError):
+            current = None
+        formant = (
+            current if current is not None else int(round(self.store.state.voice_formant))
+        )
+        formant = max(-12, min(12, formant))
+        if current != formant:
+            self._vol_guard = True
+            try:
+                self._voice_formant_var.set(formant)
+            finally:
+                self._vol_guard = False
+        self.store.set_voice_formant(formant)
+        if self.store.state.voice_mode == "robot":
+            self.store.set_voice_mode("pitch")
+        if formant != 0 and not self._voice_var.get():
+            self._voice_var.set(True)
+            self.store.set_voice_enabled(True)
+        self._apply_voice_to_mixer()
+        self._schedule_save("_voice_formant_save_after")
+        self._refresh_voice_buttons()
+
+    def _apply_voice_preset(self, key: str) -> None:
+        chosen = next(item for item in VOICE_PRESETS if item[0] == key)
+        _key, label, semi, formant, mode, enabled = chosen
+        self._vol_guard = True
+        try:
+            self._voice_var.set(enabled)
+            self._voice_semi_var.set(int(semi))
+            self._voice_formant_var.set(int(formant))
+        finally:
+            self._vol_guard = False
+        self.store.set_voice_enabled(enabled)
+        self.store.set_voice_semitones(semi)
+        self.store.set_voice_formant(formant)
+        self.store.set_voice_mode(mode)
+        self._apply_voice_to_mixer()
+        self.store.save()
+        self._refresh_voice_buttons()
+        self._set_status(f"ボイス: {label}")
+
+    @staticmethod
+    def _percent(volume: float) -> int:
+        return max(0, min(100, int(round(float(volume) * 100))))
+
+    def _commit_percent(self, var: tk.IntVar, fallback_volume: float) -> float:
+        fallback = self._percent(fallback_volume)
+        try:
+            percent = int(round(float(var.get())))
+        except (tk.TclError, TypeError, ValueError):
+            percent = fallback
+        percent = max(0, min(100, percent))
+        try:
+            current = int(var.get())
+        except (tk.TclError, TypeError, ValueError):
+            current = None
+        if current != percent:
+            self._vol_guard = True
+            try:
+                var.set(percent)
+            finally:
+                self._vol_guard = False
+        return percent / 100.0
+
+    def _on_volume_entry(self, event, handler) -> None:
+        text = event.widget.get().strip()
+        if text == "":
+            return
+        handler()
+
     def _on_mic_volume(self, _value=None) -> None:
-        vol = float(self._mic_vol_var.get()) / 100.0
+        if self._vol_guard:
+            return
+        vol = self._commit_percent(self._mic_vol_var, self.store.state.mic_volume)
         self.store.set_mic_volume(vol)
         self.mixer.set_mic_volume(vol)
-        if hasattr(self, "_mic_save_after"):
-            self.root.after_cancel(self._mic_save_after)
-        self._mic_save_after = self.root.after(400, self.store.save)
+        self._schedule_save("_mic_save_after")
 
-    def _on_play_volume(self, _value=None) -> None:
-        vol = float(self._play_vol_var.get()) / 100.0
-        self.store.set_playback_volume(vol)
-        self.player.set_volume(vol)
-        if hasattr(self, "_play_save_after"):
-            self.root.after_cancel(self._play_save_after)
-        self._play_save_after = self.root.after(400, self.store.save)
+    def _on_bgm_volume(self, _value=None) -> None:
+        if self._vol_guard:
+            return
+        self._cancel_volume_fade("bgm")
+        vol = self._commit_percent(self._bgm_vol_var, self.store.state.bgm_volume)
+        self.store.set_bgm_volume(vol)
+        self.mixer.set_bgm_volume(vol)
+        self._schedule_save("_bgm_save_after")
+
+    def _on_se_volume(self, _value=None) -> None:
+        if self._vol_guard:
+            return
+        self._cancel_volume_fade("se")
+        vol = self._commit_percent(self._se_vol_var, self.store.state.se_volume)
+        self.store.set_se_volume(vol)
+        self.mixer.set_se_volume(vol)
+        self.player.volume = vol
+        self._schedule_save("_se_save_after")
+
+    def _refresh_preset_buttons(self) -> None:
+        for kind, buttons in self._preset_buttons.items():
+            presets = self.store.presets(kind)
+            for i, btn in enumerate(buttons):
+                preset = presets[i]
+                if preset.saved:
+                    btn.configure(
+                        text=preset.display_name(i),
+                        bg="#2a4050",
+                        fg="#e8ecf2",
+                    )
+                else:
+                    btn.configure(text=str(i + 1), bg="#2a3140", fg="#8a93a3")
+
+    def _apply_volume_preset(self, kind: str, index: int) -> None:
+        channel = kind if kind in ("bgm", "se") else "se"
+        preset = self.store.presets(channel)[index]
+        if not preset.saved:
+            self._set_status("未記録です。右クリックで今の音量を記録できます")
+            return
+        shown = self._shown_volumes()
+        start = shown[1] if channel == "bgm" else shown[2]
+        target = float(preset.volume)
+        if channel == "bgm":
+            self.store.set_bgm_volume(target)
+        else:
+            self.store.set_se_volume(target)
+        self.store.save()
+        label = "BGM" if channel == "bgm" else "SE"
+        self._set_status(
+            f"{label}音量 {preset.display_name(index)}: {self._percent(target)}"
+        )
+        self._start_channel_fade(channel, start, target)
+
+    def _shown_volumes(self) -> tuple[float, float, float]:
+        return (
+            self._commit_percent(self._mic_vol_var, self.store.state.mic_volume),
+            self._commit_percent(self._bgm_vol_var, self.store.state.bgm_volume),
+            self._commit_percent(self._se_vol_var, self.store.state.se_volume),
+        )
+
+    def _push_channel_volume(self, kind: str, volume: float) -> None:
+        self._vol_guard = True
+        try:
+            if kind == "bgm":
+                self._bgm_vol_var.set(self._percent(volume))
+            else:
+                self._se_vol_var.set(self._percent(volume))
+        finally:
+            self._vol_guard = False
+        if kind == "bgm":
+            self.mixer.set_bgm_volume(volume)
+        else:
+            self.mixer.set_se_volume(volume)
+            self.player.volume = volume
+
+    def _start_channel_fade(self, kind: str, start: float, target: float) -> None:
+        if abs(start - target) < 0.001:
+            self._cancel_volume_fade(kind)
+            self._push_channel_volume(kind, target)
+            return
+        steps = max(1, round(PRESET_FADE_SECONDS * 1000 / PRESET_FADE_INTERVAL_MS))
+        self._volume_fades[kind] = {
+            "start": start,
+            "target": target,
+            "step": 0,
+            "steps": steps,
+        }
+        if self._volume_fade_after is None:
+            self._advance_volume_fade()
+
+    def _advance_volume_fade(self) -> None:
+        pending = self._volume_fade_after
+        self._volume_fade_after = None
+        if pending is not None:
+            try:
+                self.root.after_cancel(pending)
+            except tk.TclError:
+                pass
+        if not self._volume_fades:
+            return
+        finished: list[str] = []
+        for kind, fade in self._volume_fades.items():
+            fade["step"] += 1
+            t = min(1.0, fade["step"] / fade["steps"])
+            value = fade["start"] + (fade["target"] - fade["start"]) * t
+            self._push_channel_volume(kind, fade["target"] if t >= 1.0 else value)
+            if t >= 1.0:
+                finished.append(kind)
+        for kind in finished:
+            self._volume_fades.pop(kind, None)
+        if self._volume_fades:
+            self._volume_fade_after = self.root.after(
+                PRESET_FADE_INTERVAL_MS, self._advance_volume_fade
+            )
+
+    def _cancel_volume_fade(self, kind: str | None = None) -> None:
+        if kind is None:
+            self._volume_fades.clear()
+        else:
+            self._volume_fades.pop(kind, None)
+        if self._volume_fades:
+            return
+        after_id = self._volume_fade_after
+        self._volume_fade_after = None
+        if after_id is None:
+            return
+        try:
+            self.root.after_cancel(after_id)
+        except tk.TclError:
+            pass
+
+    def _on_preset_right_click(self, event, kind: str, index: int) -> str:
+        self._preset_context_kind = kind if kind in ("bgm", "se") else "se"
+        self._preset_context_index = index
+        try:
+            self._preset_menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            self._preset_menu.grab_release()
+        return "break"
+
+    def _menu_record_preset(self) -> None:
+        index = self._preset_context_index
+        kind = self._preset_context_kind
+        if index is None or kind is None:
+            return
+        preset = self.store.presets(kind)[index]
+        name = preset.name
+        label = "BGM" if kind == "bgm" else "SE"
+        if not name.strip():
+            entered = simpledialog.askstring(
+                f"{label}の音量パターン",
+                "名前（空なら番号のまま）:",
+                initialvalue=f"パターン{index + 1}",
+                parent=self.root,
+            )
+            if entered is None:
+                return
+            name = entered.strip()
+        self.store.record_volume_preset(index, name=name, kind=kind)
+        self.store.save()
+        self._refresh_preset_buttons()
+        saved = self.store.presets(kind)[index]
+        self._set_status(f"{label}を記録: {saved.display_name(index)}")
+
+    def _menu_rename_preset(self) -> None:
+        index = self._preset_context_index
+        kind = self._preset_context_kind
+        if index is None or kind is None:
+            return
+        preset = self.store.presets(kind)[index]
+        label = "BGM" if kind == "bgm" else "SE"
+        entered = simpledialog.askstring(
+            "名前を変更",
+            f"{label}の音量パターンの名前:",
+            initialvalue=preset.display_name(index),
+            parent=self.root,
+        )
+        if entered is None:
+            return
+        self.store.rename_volume_preset(index, entered, kind=kind)
+        self.store.save()
+        self._refresh_preset_buttons()
+        self._set_status(f"名前: {self.store.presets(kind)[index].display_name(index)}")
+
+    def _menu_clear_preset(self) -> None:
+        index = self._preset_context_index
+        kind = self._preset_context_kind
+        if index is None or kind is None:
+            return
+        label = "BGM" if kind == "bgm" else "SE"
+        self.store.clear_volume_preset(index, kind=kind)
+        self.store.save()
+        self._refresh_preset_buttons()
+        self._set_status(f"{label}のパターン {index + 1} を消しました")
+
+    def _schedule_save(self, attr: str) -> None:
+        existing = getattr(self, attr, None)
+        if existing is not None:
+            self.root.after_cancel(existing)
+        setattr(self, attr, self.root.after(400, self.store.save))
 
     def _toggle_confirm(self) -> None:
         self.store.set_confirm_before_play(bool(self._confirm_var.get()))
@@ -599,22 +1716,292 @@ class StreamSoundboardWidget:
     # ------------------------------------------------------------------
 
     def _refresh_buttons(self) -> None:
-        slots = self.store.get_slots()
-        for i, (btn, slot) in enumerate(zip(self._slot_buttons, slots)):
-            label = slot.display_label(i)
-            if slot.is_assigned():
-                path_ok = Path(slot.audio_path).exists()
-                btn.configure(
-                    text=f"▶  {label}",
-                    bg="#2a4050" if path_ok else "#503030",
-                    fg="#e8ecf2",
+        self._desc_guard = True
+        self._slot_vol_guard = True
+        try:
+            slots = self.store.get_slots()
+            assigned = sum(1 for slot in slots if slot.is_assigned())
+            if self._section_frame is not None:
+                self._section_frame.configure(text=f"音声  {assigned}/{SLOT_COUNT}")
+            for i, slot in enumerate(slots):
+                kind = slot.kind if slot.kind in ("bgm", "se") else "se"
+                playing = self._playing_slots.get(kind) == i
+                icon = "♪" if kind == "bgm" else "◆"
+                icon_bg = "#2f6b4f" if kind == "bgm" else "#3d4f78"
+                self._kind_buttons[i].configure(text=icon, bg=icon_bg, fg="#f4f7fb")
+                self._paint_loop_button(self._loop_buttons[i], bool(slot.loop))
+                btn = self._slot_buttons[i]
+                label = slot.display_label(i)
+                if slot.is_assigned():
+                    path_ok = Path(slot.audio_path).exists()
+                    if playing:
+                        bg = "#3a6a4a"
+                    else:
+                        bg = "#2a4050" if path_ok else "#503030"
+                    btn.configure(text=label, bg=bg, fg="#e8ecf2")
+                else:
+                    btn.configure(text=label, bg="#2a3140", fg="#8a93a3")
+                self._sync_note(
+                    self._description_entries[i],
+                    self._description_vars[i],
+                    slot.description,
                 )
-            else:
-                btn.configure(text=f"○  {label}", bg="#2a3140", fg="#8a93a3")
+                self._sync_note(
+                    self._end_description_entries[i],
+                    self._end_description_vars[i],
+                    slot.end_description,
+                )
+                self._sync_slot_volume(i, slot.volume)
+            self._paint_repeat("bgm")
+            self._paint_repeat("se")
+        finally:
+            self._desc_guard = False
+            self._slot_vol_guard = False
 
-    def _on_left_click(self, index: int) -> None:
+    def _sync_note(self, entry: tk.Entry, variable: tk.StringVar, text: str) -> None:
+        focused = False
+        try:
+            focused = entry.focus_get() == entry
+        except tk.TclError:
+            focused = False
+        if not focused and variable.get() != text:
+            variable.set(text)
+
+    def _sync_slot_volume(self, index: int, volume: float) -> None:
+        spin = self._volume_spins[index]
+        variable = self._volume_vars[index]
+        focused = False
+        try:
+            focused = spin.focus_get() == spin
+        except tk.TclError:
+            focused = False
+        percent = self._percent(volume)
+        try:
+            current = variable.get()
+        except tk.TclError:
+            current = None
+        if not focused and current != percent:
+            variable.set(percent)
+
+    def _repeat_for(self, kind: str) -> bool:
+        """互換用。再生はスロット自身のループを使う。"""
+        return self._loop_of_kind(kind)
+
+    def _slot_for_kind(self, kind: str) -> Optional[int]:
         slots = self.store.get_slots()
+        armed = self._armed_slot.get(kind)
+        if (
+            armed is not None
+            and 0 <= armed < len(slots)
+            and slots[armed].kind == kind
+            and slots[armed].is_assigned()
+        ):
+            return armed
+        for i, slot in enumerate(slots):
+            if slot.kind == kind and slot.is_assigned():
+                return i
+        return None
+
+    def _play_kind(self, kind: str) -> None:
+        index = self._slot_for_kind(kind)
+        if index is None:
+            label = "BGM" if kind == "bgm" else "SE"
+            self._set_status(f"{label}のスロットがありません")
+            return
+        self._play_slot(index, kind)
+
+    def _stop_kind(self, kind: str) -> None:
+        label = "BGM" if kind == "bgm" else "SE"
+        self._queued_play.pop(kind, None)
+        self._cancel_switch_after(kind)
+        if self._fading.get(kind):
+            self.player.stop(kind=kind)
+            self._finish_fade(kind)
+            return
+        fade = getattr(self.player, "fade_out", None)
+        if callable(fade):
+            fade(kind=kind, seconds=FADE_OUT_SECONDS)
+        else:
+            self.player.stop(kind=kind)
+        running = getattr(self.mixer, "is_running", None)
+        live = callable(running) and bool(running()) and kind in self._playing_slots
+        if not live:
+            if kind in self._playing_slots:
+                self._playing_slots.pop(kind, None)
+                self._show_span(kind, 0, 0)
+                self._refresh_buttons()
+            self._set_status(f"{label}停止")
+            return
+        self._fading[kind] = True
+        self._set_status(f"{label}をフェードアウト")
+
+    def _on_slot_press(self, event: tk.Event, index: int, kind: str | None = None) -> None:
+        del kind
+        self._press = (int(event.x_root), int(event.y_root), index)
+        self._drag_active = False
+        self._drag_index = index
+        self._drop_target = None
+
+    def _on_slot_motion(self, event: tk.Event) -> None:
+        if self._press is None:
+            return
+        x0, y0, _index = self._press
+        started = False
+        if not self._drag_active:
+            if (
+                abs(int(event.x_root) - x0) < DRAG_THRESHOLD
+                and abs(int(event.y_root) - y0) < DRAG_THRESHOLD
+            ):
+                return
+            self._drag_active = True
+            started = True
+            self._set_slot_cursor("fleur")
+        self._autoscroll_slots(int(event.x_root), int(event.y_root))
+        target = self._slot_at_pointer(int(event.x_root), int(event.y_root))
+        if not started and target == self._drop_target:
+            return
+        self._drop_target = target
+        self._show_drag_feedback()
+
+    def _on_slot_release(self, _event: tk.Event) -> None:
+        press = self._press
+        active = self._drag_active
+        target = self._drop_target
+        self._press = None
+        self._drag_active = False
+        self._drop_target = None
+        self._set_slot_cursor("hand2")
+        if press is None:
+            self._refresh_buttons()
+            return
+        _x, _y, index = press
+        if not active:
+            self._drag_index = None
+            self._on_left_click(index)
+            return
+        self._drag_index = None
+        if target is None or target == index:
+            self._refresh_buttons()
+            if target is None:
+                self._set_status("移動をキャンセル")
+            return
+        playing = self._slots_by_playback()
+        armed = self._slots_by_arm()
+        item = self.store.move_slot(index, target)
+        self.store.save()
+        self._restore_playback(playing)
+        self._restore_arm(armed)
+        self._refresh_buttons()
+        self._set_status(f"移動: {item.display_label(target)} → 枠 {target + 1}")
+
+    def _slots_by_playback(self) -> dict[str, object]:
+        found: dict[str, object] = {}
+        slots = self.store.get_slots()
+        for bank, slot_index in self._playing_slots.items():
+            if 0 <= slot_index < len(slots):
+                found[bank] = slots[slot_index]
+        return found
+
+    def _slots_by_arm(self) -> dict[str, object]:
+        found: dict[str, object] = {}
+        slots = self.store.get_slots()
+        for bank, slot_index in self._armed_slot.items():
+            if 0 <= slot_index < len(slots):
+                found[bank] = slots[slot_index]
+        return found
+
+    def _restore_playback(self, playing: dict[str, object]) -> None:
+        self._playing_slots.clear()
+        slots = self.store.get_slots()
+        for bank, slot in playing.items():
+            current = self._index_of_slot(slot)
+            if current is None:
+                continue
+            if slots[current].kind == bank:
+                self._playing_slots[bank] = current
+
+    def _restore_arm(self, armed: dict[str, object]) -> None:
+        self._armed_slot.clear()
+        slots = self.store.get_slots()
+        for _bank, slot in armed.items():
+            current = self._index_of_slot(slot)
+            if current is None:
+                continue
+            self._armed_slot[slots[current].kind] = current
+
+    def _index_of_slot(self, slot: object) -> int | None:
+        for i, item in enumerate(self.store.get_slots()):
+            if item is slot:
+                return i
+        return None
+
+    def _set_slot_cursor(self, cursor: str) -> None:
+        for btn in self._slot_buttons:
+            btn.configure(cursor=cursor)
+
+    def _slot_at_pointer(self, x_root: int, y_root: int) -> int | None:
+        try:
+            widget = self.root.winfo_containing(x_root, y_root)
+        except tk.TclError:
+            return None
+        while widget is not None:
+            hit = self._slot_hit_targets.get(widget)
+            if hit is not None:
+                return hit
+            widget = getattr(widget, "master", None)
+        return None
+
+    def _autoscroll_slots(self, x_root: int, y_root: int) -> None:
+        canvas = self._slot_canvas
+        if canvas is None:
+            return
+        margin = 28
+        try:
+            left = int(canvas.winfo_rootx())
+            top = int(canvas.winfo_rooty())
+            width = int(canvas.winfo_width())
+            height = int(canvas.winfo_height())
+        except tk.TclError:
+            return
+        if width <= 1 or height <= 1:
+            return
+        if not (left <= x_root <= left + width and top <= y_root <= top + height):
+            return
+        if y_root < top + margin:
+            canvas.yview_scroll(-1, "units")
+        elif y_root > top + height - margin:
+            canvas.yview_scroll(1, "units")
+
+    def _show_drag_feedback(self) -> None:
+        self._refresh_buttons()
+        if self._drag_index is not None:
+            self._slot_buttons[self._drag_index].configure(bg="#6a5528")
+        if self._drop_target is None or self._drop_target == self._drag_index:
+            return
+        self._slot_buttons[self._drop_target].configure(bg="#355070")
+
+    def _toggle_slot_kind(self, index: int) -> None:
+        slots = self.store.get_slots()
+        if index < 0 or index >= len(slots):
+            return
+        new = "se" if slots[index].kind == "bgm" else "bgm"
+        self.store.set_slot_kind(index, new)
+        self.store.save()
+        self._refresh_buttons()
+        label = "BGM" if new == "bgm" else "SE"
+        self._set_status(f"枠 {index + 1} を{label}に変更")
+
+    def _on_left_click(self, index: int, kind: str | None = None) -> None:
+        del kind
+        self._play_slot(index)
+
+    def _play_slot(self, index: int, kind: str | None = None) -> None:
+        del kind
+        slots = self.store.get_slots()
+        if index < 0 or index >= len(slots):
+            return
         slot = slots[index]
+        kind = slot.kind if slot.kind in ("bgm", "se") else "se"
         if not slot.is_assigned():
             messagebox.showinfo(
                 "未割当",
@@ -635,9 +2022,15 @@ class StreamSoundboardWidget:
         label = slot.display_label(index)
         if self.store.state.confirm_before_play:
             listener = self.store.state.current_listener
+            notes = []
+            if slot.description.strip():
+                notes.append(f"開始: {slot.description.strip()}")
+            if slot.end_description.strip():
+                notes.append(f"終了: {slot.end_description.strip()}")
+            desc = ("\n" + "\n".join(notes)) if notes else ""
             ok = messagebox.askokcancel(
                 "再生確認",
-                f"リスナー: {listener}\nスロット {index + 1}: {label}\n\n再生しますか？",
+                f"リスナー: {listener}\n{self._slot_title(index)}: {label}{desc}\n\n再生しますか？",
                 parent=self.root,
             )
             if not ok:
@@ -649,29 +2042,245 @@ class StreamSoundboardWidget:
             if not self.mixer.is_running():
                 return
 
+        loop = bool(slot.loop)
+        if self._replace_needs_fade(kind, index):
+            self._queue_after_fade(kind, index, path, loop, label)
+            return
+        self._start_playback_now(index, kind, path, loop, label)
+
+    def _replace_needs_fade(self, kind: str, index: int) -> bool:
+        """別のBGMへ切り替えるときだけ、今の曲をフェードしてから始める。"""
+        if kind != "bgm":
+            return False
+        playing = self._playing_slots.get(kind)
+        fading = bool(self._fading.get(kind))
+        if playing is None and not fading:
+            return False
+        if playing == index and not fading and kind not in self._queued_play:
+            return False
+        running = getattr(self.mixer, "is_running", None)
+        return callable(running) and bool(running())
+
+    def _queue_after_fade(
+        self,
+        kind: str,
+        index: int,
+        path: Path,
+        loop: bool,
+        label: str,
+    ) -> None:
+        self._queued_play[kind] = {
+            "index": index,
+            "path": path,
+            "loop": loop,
+            "label": label,
+        }
+        if not self._fading.get(kind):
+            fade = getattr(self.player, "fade_out", None)
+            if callable(fade):
+                fade(kind=kind, seconds=FADE_OUT_SECONDS)
+            else:
+                self.player.stop(kind=kind)
+            self._fading[kind] = True
+        if self._switch_after.get(kind) is None:
+            self._switch_after[kind] = self.root.after(
+                int(FADE_OUT_SECONDS * 1000),
+                lambda k=kind: self._start_queued(k),
+            )
+        area = "BGM" if kind == "bgm" else "SE"
+        self._set_status(f"{area}をフェードしてから {label}")
+        self._refresh_buttons()
+
+    def _start_queued(self, kind: str) -> None:
+        self._switch_after[kind] = None
+        if kind not in self._queued_play:
+            return
+        if self._fading.get(kind):
+            self.player.stop(kind=kind)
+        self._finish_fade(kind)
+
+    def _cancel_switch_after(self, kind: str) -> None:
+        after_id = self._switch_after.get(kind)
+        if after_id is None:
+            return
+        self._switch_after[kind] = None
+        try:
+            self.root.after_cancel(after_id)
+        except tk.TclError:
+            pass
+
+    def _start_playback_now(
+        self,
+        index: int,
+        kind: str,
+        path: Path,
+        loop: bool,
+        label: str,
+    ) -> None:
+        self._apply_slot_volume_to_bar(index, only_if_playing=False)
         try:
             self.player.play(
                 path,
-                on_finished=lambda: self.root.after(0, self._on_play_finished),
+                on_finished=lambda k=kind, idx=index: self.root.after(
+                    0, lambda k=k, idx=idx: self._on_play_finished(idx, k)
+                ),
+                kind=kind,
+                loop=loop,
+                gain=1.0,
             )
         except AudioPlayerError as exc:
             messagebox.showerror("再生エラー", str(exc), parent=self.root)
             self._set_status("再生失敗")
             return
 
-        self._set_status(f"再生中: {label}")
-        self._highlight_playing(index)
-
-    def _on_play_finished(self) -> None:
+        self._armed_slot[kind] = index
+        self._playing_slots[kind] = index
+        repeat = " / 繰り返し" if loop else ""
+        kind_label = "BGM" if kind == "bgm" else "SE"
+        self._set_status(f"再生中({kind_label}{repeat}): {label}")
         self._refresh_buttons()
+
+    def _slot_gain(self, index: int) -> float:
+        slots = self.store.get_slots()
+        if index < 0 or index >= len(slots):
+            return 1.0
+        return float(slots[index].volume)
+
+    def _on_play_finished(self, index: int, kind: str | None = None) -> None:
+        faded_kind: str | None = None
+        kinds = (kind,) if kind in ("bgm", "se") else tuple(self._playing_slots.keys())
+        for kind in kinds:
+            playing = self._playing_slots.get(kind)
+            if playing != index:
+                continue
+            if self._fading.get(kind):
+                self._fading[kind] = False
+                faded_kind = kind
+                self._playing_slots.pop(kind, None)
+                self._show_span(kind, 0, 0)
+            else:
+                self._playing_slots.pop(kind, None)
+        self._refresh_buttons()
+        if faded_kind is not None:
+            self._set_status("BGM停止" if faded_kind == "bgm" else "SE停止")
+            return
         self._set_status("再生終了")
 
-    def _highlight_playing(self, index: int) -> None:
+    def _finish_fade(self, kind: str) -> None:
+        job = self._queued_play.pop(kind, None)
+        self._cancel_switch_after(kind)
+        self._fading[kind] = False
+        self._playing_slots.pop(kind, None)
+        self._show_span(kind, 0, 0)
+        if job is not None:
+            self._start_playback_now(
+                job["index"], kind, job["path"], job["loop"], job["label"]
+            )
+            return
         self._refresh_buttons()
-        self._slot_buttons[index].configure(bg="#3a6a4a", fg="#ffffff")
+        self._set_status("BGM停止" if kind == "bgm" else "SE停止")
+
+    def _sample_rate(self) -> float:
+        rate = getattr(self.mixer, "sample_rate", 48000)
+        if isinstance(rate, (int, float)) and rate > 0:
+            return float(rate)
+        return 48000.0
+
+    def _span_for(self, kind: str) -> tuple[int, int] | None:
+        running = getattr(self.mixer, "is_running", None)
+        if not callable(running) or not bool(running()):
+            return None
+        getter = getattr(self.mixer, "playback_span", None)
+        if not callable(getter):
+            return None
+        span = getter(kind)
+        if (
+            isinstance(span, tuple)
+            and len(span) == 2
+            and isinstance(span[0], (int, float))
+            and isinstance(span[1], (int, float))
+        ):
+            return int(span[0]), int(span[1])
+        return None
+
+    def _show_span(self, kind: str, position: int, length: int) -> None:
+        label = self._seek_labels.get(kind)
+        var = self._seek_vars.get(kind)
+        if label is None or var is None:
+            return
+        rate = self._sample_rate()
+        self._seek_guard[kind] = True
+        try:
+            if length <= 0:
+                var.set(0)
+            else:
+                var.set(max(0.0, min(float(SEEK_MAX), (position / length) * SEEK_MAX)))
+            label.configure(
+                text=f"{self._format_clock(position / rate)} / {self._format_clock(length / rate)}"
+            )
+        finally:
+            self._seek_guard[kind] = False
+
+    @staticmethod
+    def _format_clock(seconds: float) -> str:
+        total = max(0, int(seconds))
+        return f"{total // 60}:{total % 60:02d}"
+
+    def _begin_seek(self, kind: str) -> None:
+        self._seek_drag[kind] = True
+
+    def _end_seek(self, kind: str) -> None:
+        if self._seek_drag.get(kind):
+            self._on_seek_moved(kind, str(self._seek_vars[kind].get()))
+        self._seek_drag[kind] = False
+
+    def _on_seek_moved(self, kind: str, value: str) -> None:
+        if self._seek_guard.get(kind) or not self._seek_drag.get(kind):
+            return
+        try:
+            ratio = float(value) / SEEK_MAX
+        except (TypeError, ValueError):
+            return
+        ratio = max(0.0, min(1.0, ratio))
+        running = getattr(self.mixer, "is_running", None)
+        seek = getattr(self.mixer, "seek_kind", None)
+        if callable(seek) and callable(running) and bool(running()):
+            seek(kind, ratio)
+            if self._fading.get(kind):
+                self._fading[kind] = False
+                self._queued_play.pop(kind, None)
+                self._cancel_switch_after(kind)
+                label = "BGM" if kind == "bgm" else "SE"
+                self._set_status(f"{label}のフェードを解除")
+
+    def _poll_transport(self) -> None:
+        try:
+            self._sync_transport()
+        finally:
+            try:
+                self._poll_after = self.root.after(100, self._poll_transport)
+            except tk.TclError:
+                self._poll_after = None
+
+    def _sync_transport(self) -> None:
+        for kind in ("bgm", "se"):
+            span = self._span_for(kind)
+            if span is None:
+                if self._fading.get(kind):
+                    self._finish_fade(kind)
+                elif kind not in self._playing_slots and not self._seek_drag.get(kind):
+                    self._show_span(kind, 0, 0)
+                continue
+            if not self._seek_drag.get(kind):
+                self._show_span(kind, span[0], span[1])
 
     def _stop_playback(self) -> None:
+        self._queued_play.clear()
+        for kind in ("bgm", "se"):
+            self._cancel_switch_after(kind)
+            self._fading[kind] = False
         self.player.stop()
+        self._playing_slots.clear()
         self._refresh_buttons()
         self._set_status("再生停止")
 
@@ -679,7 +2288,8 @@ class StreamSoundboardWidget:
     # 右クリック
     # ------------------------------------------------------------------
 
-    def _on_right_click(self, event, index: int) -> str:
+    def _on_right_click(self, event, index: int, kind: str | None = None) -> str:
+        del kind
         self._context_index = index
         try:
             self._context_menu.tk_popup(event.x_root, event.y_root)
@@ -693,7 +2303,7 @@ class StreamSoundboardWidget:
             return
         path = filedialog.askopenfilename(
             parent=self.root,
-            title=f"スロット {index + 1} に割り当てる音声",
+            title=f"{self._slot_title(index)} に割り当てる音声",
             filetypes=AUDIO_FILETYPES,
         )
         if not path:
@@ -701,7 +2311,7 @@ class StreamSoundboardWidget:
         self.store.assign_slot(index, path)
         self.store.save()
         self._refresh_buttons()
-        self._set_status(f"割当: スロット {index + 1}")
+        self._set_status(f"割当: {self._slot_title(index)}")
 
     def _menu_rename(self) -> None:
         index = self._context_index
@@ -710,7 +2320,7 @@ class StreamSoundboardWidget:
         slot = self.store.get_slots()[index]
         new_label = simpledialog.askstring(
             "ラベル変更",
-            f"スロット {index + 1} の表示名:",
+            f"{self._slot_title(index)} の表示名:",
             initialvalue=slot.display_label(index),
             parent=self.root,
         )
@@ -720,6 +2330,56 @@ class StreamSoundboardWidget:
         self.store.save()
         self._refresh_buttons()
         self._set_status(f"ラベル変更: {new_label}")
+
+    def _menu_edit_description(self) -> None:
+        index = self._context_index
+        if index is None:
+            return
+        slot = self.store.get_slots()[index]
+        new_start = simpledialog.askstring(
+            "開始の説明",
+            f"{self._slot_title(index)} の開始:",
+            initialvalue=slot.description,
+            parent=self.root,
+        )
+        if new_start is None:
+            return
+        new_end = simpledialog.askstring(
+            "終了の説明",
+            f"{self._slot_title(index)} の終了:",
+            initialvalue=slot.end_description,
+            parent=self.root,
+        )
+        if new_end is None:
+            return
+        self.store.set_slot_description(index, new_start)
+        self.store.set_slot_end_description(index, new_end)
+        self.store.save()
+        self._refresh_buttons()
+        wrote = bool(new_start.strip() or new_end.strip())
+        self._set_status("説明を更新" if wrote else "説明を消しました")
+
+    def _menu_set_bgm(self) -> None:
+        self._set_context_kind("bgm")
+
+    def _menu_set_se(self) -> None:
+        self._set_context_kind("se")
+
+    def _menu_toggle_loop(self) -> None:
+        index = self._context_index
+        if index is None:
+            return
+        self._toggle_slot_loop(index)
+
+    def _set_context_kind(self, kind: str) -> None:
+        index = self._context_index
+        if index is None:
+            return
+        self.store.set_slot_kind(index, kind)
+        self.store.save()
+        self._refresh_buttons()
+        label = "BGM" if kind == "bgm" else "SE"
+        self._set_status(f"枠 {index + 1} を{label}に変更")
 
     def _menu_clear(self) -> None:
         index = self._context_index
@@ -732,14 +2392,14 @@ class StreamSoundboardWidget:
         label = slot.display_label(index)
         if not messagebox.askokcancel(
             "割当削除",
-            f"スロット {index + 1}「{label}」の割当を削除しますか？",
+            f"{self._slot_title(index)}「{label}」の割当を削除しますか？",
             parent=self.root,
         ):
             return
         self.store.clear_slot(index)
         self.store.save()
         self._refresh_buttons()
-        self._set_status(f"削除: スロット {index + 1}")
+        self._set_status(f"削除: {self._slot_title(index)}")
 
     # ------------------------------------------------------------------
     # 終了
@@ -766,6 +2426,15 @@ class StreamSoundboardWidget:
         self._status_var.set(text)
 
     def _on_close(self) -> None:
+        self._cancel_volume_fade()
+        for kind in ("bgm", "se"):
+            self._cancel_switch_after(kind)
+        if self._poll_after is not None:
+            try:
+                self.root.after_cancel(self._poll_after)
+            except tk.TclError:
+                pass
+            self._poll_after = None
         self.player.stop()
         self.mixer.stop()
         self.store.save()

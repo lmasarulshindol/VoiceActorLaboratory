@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -32,16 +33,17 @@ class TestSlotConfig:
         assert s.display_label(2) == "thanks"
 
     def test_display_labelはデフォルト番号(self):
-        assert SlotConfig().display_label(4) == "スロット 5"
+        assert SlotConfig().display_label(4) == "枠 5"
+        assert SlotConfig(kind="bgm").display_label(0) == "枠 1"
 
 
 class TestConfigStore:
-    def test_初期リスナーと10スロット(self, store: ConfigStore):
+    def test_初期スロットは40個(self, store: ConfigStore):
         assert store.state.listeners == ["デフォルト"]
         assert store.state.current_listener == "デフォルト"
         slots = store.get_slots()
-        assert len(slots) == SLOT_COUNT
-        assert all(isinstance(s, SlotConfig) for s in slots)
+        assert len(slots) == SLOT_COUNT == 40
+        assert all(s.kind == "se" for s in slots)
 
     def test_リスナー追加と切替(self, store: ConfigStore):
         store.add_listener("太郎")
@@ -130,12 +132,146 @@ class TestConfigStore:
         store.assign_slot(0, "x.wav")
         assert snap.slots_by_listener["デフォルト"][0].is_assigned() is False
 
+    def test_説明の保存とBGMへの割当(self, tmp_path: Path):
+        path = tmp_path / "desc.json"
+        s1 = ConfigStore(path)
+        s1.load()
+        s1.assign_slot(
+            4, "morning.wav", label="朝", kind="bgm", description="開店前のループ"
+        )
+        s1.set_slot_description(4, " 朝イチ用 ", kind="bgm")
+        s1.save()
+
+        s2 = ConfigStore(path)
+        s2.load()
+        slot = s2.get_slots()[4]
+        assert slot.label == "朝"
+        assert slot.audio_path == "morning.wav"
+        assert slot.description == "朝イチ用"
+        assert slot.end_description == ""
+        assert slot.kind == "bgm"
+
+    def test_旧フラット配列は同じ番号に残る(self, tmp_path: Path):
+        path = tmp_path / "legacy-slots.json"
+        path.write_text(
+            '{"listeners": ["デフォルト"], "current_listener": "デフォルト",'
+            ' "slots_by_listener": {"デフォルト": ['
+            ' {"label": "曲", "audio_path": "a.wav", "kind": "bgm"},'
+            ' {"label": "効果", "audio_path": "b.wav", "kind": "se"}'
+            "]}}",
+            encoding="utf-8",
+        )
+        s = ConfigStore(path)
+        s.load()
+        assert s.get_slots()[0].label == "曲"
+        assert s.get_slots()[0].kind == "bgm"
+        assert s.get_slots()[0].loop is True
+        assert s.get_slots()[1].label == "効果"
+        assert s.get_slots()[1].kind == "se"
+        assert s.get_slots()[1].loop is False
+        assert len(s.get_slots()) == SLOT_COUNT
+
+    def test_旧区画はBGMのあとにSEが続く(self, tmp_path: Path):
+        path = tmp_path / "banks.json"
+        bgm = [{"label": "曲", "audio_path": "a.wav", "kind": "bgm"}]
+        bgm.extend({} for _ in range(19))
+        se = [{"label": "効果", "audio_path": "b.wav", "kind": "se"}]
+        se.extend({} for _ in range(19))
+        path.write_text(
+            json.dumps(
+                {
+                    "listeners": ["デフォルト"],
+                    "current_listener": "デフォルト",
+                    "slots_by_listener": {"デフォルト": {"bgm": bgm, "se": se}},
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        s = ConfigStore(path)
+        s.load()
+        assert s.get_slots()[0].label == "曲"
+        assert s.get_slots()[0].kind == "bgm"
+        assert s.get_slots()[20].label == "効果"
+        assert s.get_slots()[20].kind == "se"
+
+    def test_同じ枠の並べ替えは間を詰める(self, store: ConfigStore):
+        store.assign_slot(0, "a.wav", label="A", kind="se")
+        store.assign_slot(1, "b.wav", label="B", kind="se")
+        store.assign_slot(2, "c.wav", label="C", kind="se")
+        store.move_slot(0, 2, source="se", target="se")
+        assert [s.label for s in store.get_slots()[:3]] == ["B", "C", "A"]
+
+    def test_並べ替えでも種別と説明は付いていく(self, store: ConfigStore):
+        store.assign_slot(0, "a.wav", label="A", kind="se", description="メモ")
+        store.assign_slot(1, "song.wav", label="朝", kind="bgm")
+        moved = store.move_slot(0, 1)
+        assert moved.label == "A"
+        assert moved.kind == "se"
+        assert store.get_slots()[0].label == "朝"
+        assert store.get_slots()[0].kind == "bgm"
+        assert store.get_slots()[1].label == "A"
+        assert store.get_slots()[1].description == "メモ"
+        assert len(store.get_slots()) == SLOT_COUNT
+
+    def test_開始と終了の説明は別々に残る(self, tmp_path: Path):
+        path = tmp_path / "ends.json"
+        s1 = ConfigStore(path)
+        s1.load()
+        s1.assign_slot(1, "loop.wav", label="森", kind="bgm", description="鳥の声から")
+        s1.set_slot_end_description(1, " 風がやむ ", kind="bgm")
+        s1.save()
+        s2 = ConfigStore(path)
+        s2.load()
+        slot = s2.get_slots()[1]
+        assert slot.description == "鳥の声から"
+        assert slot.end_description == "風がやむ"
+        assert slot.kind == "bgm"
+
+    def test_同じ位置への移動は変えない(self, store: ConfigStore):
+        store.assign_slot(0, "a.wav", label="A", kind="se", description="メモ")
+        store.move_slot(0, 0, source="se")
+        slot = store.get_slots()[0]
+        assert slot.label == "A"
+        assert slot.description == "メモ"
+
+    def test_種別はその場で切り替わる(self, store: ConfigStore):
+        store.assign_slot(2, "bgm.wav", label="曲", kind="bgm", description="ループ")
+        moved = store.set_slot_kind(2, "se")
+        assert moved.label == "曲"
+        assert moved.description == "ループ"
+        assert moved.kind == "se"
+        assert moved.loop is False
+        assert store.get_slots()[2].audio_path == "bgm.wav"
+        store.set_slot_loop(2, True)
+        again = store.set_slot_kind(2, "se")
+        assert again.loop is True
+
+    def test_初期音量は枠ごとに残る(self, tmp_path: Path):
+        path = tmp_path / "vol.json"
+        s1 = ConfigStore(path)
+        s1.load()
+        s1.assign_slot(0, "a.wav", label="大声", kind="se")
+        s1.assign_slot(1, "b.wav", label="小声", kind="bgm")
+        assert s1.set_slot_volume(0, 1.4) == 1.0
+        assert s1.set_slot_volume(1, 0.25) == pytest.approx(0.25)
+        s1.save()
+        s2 = ConfigStore(path)
+        s2.load()
+        assert s2.get_slots()[0].volume == pytest.approx(1.0)
+        assert s2.get_slots()[1].volume == pytest.approx(0.25)
+        assert s2.get_slots()[2].volume == pytest.approx(1.0)
+        s2.clear_slot(1)
+        assert s2.get_slots()[1].volume == pytest.approx(0.25)
+        assert s2.get_slots()[1].is_assigned() is False
+
     def test_新フィールドの保存と読込(self, tmp_path: Path):
         path = tmp_path / "devices.json"
         s1 = ConfigStore(path)
         s1.load()
         assert s1.set_input_device_name("マイクA") == "マイクA"
         assert s1.set_output_device_name("CABLE Input") == "CABLE Input"
+        assert s1.set_monitor_device_name("スピーカー") == "スピーカー"
         assert s1.set_mic_volume(0.55) == pytest.approx(0.55)
         assert s1.set_playback_volume(0.3) == pytest.approx(0.3)
         assert s1.set_mix_enabled(False) is False
@@ -146,6 +282,7 @@ class TestConfigStore:
         s2.load()
         assert s2.state.input_device_name == "マイクA"
         assert s2.state.output_device_name == "CABLE Input"
+        assert s2.state.monitor_device_name == "スピーカー"
         assert s2.state.mic_volume == pytest.approx(0.55)
         assert s2.state.playback_volume == pytest.approx(0.3)
         assert s2.state.volume == pytest.approx(0.3)
@@ -168,10 +305,14 @@ class TestConfigStore:
         s = ConfigStore(path)
         s.load()
         assert s.state.playback_volume == pytest.approx(0.7)
+        assert s.state.bgm_volume == pytest.approx(0.7)
+        assert s.state.se_volume == pytest.approx(0.7)
+        assert s.get_slots()[0].kind == "se"
         assert s.state.volume == pytest.approx(0.7)
         # 新フィールドはデフォルト
         assert s.state.input_device_name == ""
         assert s.state.output_device_name == ""
+        assert s.state.monitor_device_name == ""
         assert s.state.mic_volume == pytest.approx(1.0)
         assert s.state.mix_enabled is True
         assert s.state.confirm_before_play is True
@@ -204,3 +345,43 @@ class TestConfigStore:
         assert store.set_volume(0.25) == pytest.approx(0.25)
         assert store.state.playback_volume == pytest.approx(0.25)
         assert store.state.volume == pytest.approx(0.25)
+
+    def test_音量パターンの記録と読込(self, tmp_path: Path):
+        path = tmp_path / "presets.json"
+        s1 = ConfigStore(path)
+        s1.load()
+        assert len(s1.state.bgm_presets) == 5
+        assert len(s1.state.se_presets) == 5
+        assert s1.state.bgm_presets[0].saved is False
+        assert s1.state.se_presets[0].saved is False
+        assert s1.state.bgm_repeat is True
+        assert s1.state.se_repeat is False
+        s1.set_mic_volume(0.2)
+        s1.set_bgm_volume(0.4)
+        s1.set_se_volume(0.6)
+        s1.record_volume_preset(0, name="小さめ", kind="bgm")
+        s1.record_volume_preset(0, name="大きめ", kind="se")
+        s1.set_bgm_repeat(False)
+        s1.set_se_repeat(True)
+        s1.save()
+
+        s2 = ConfigStore(path)
+        s2.load()
+        bgm = s2.state.bgm_presets[0]
+        se = s2.state.se_presets[0]
+        assert bgm.saved is True
+        assert bgm.name == "小さめ"
+        assert bgm.volume == pytest.approx(0.4)
+        assert se.saved is True
+        assert se.name == "大きめ"
+        assert se.volume == pytest.approx(0.6)
+        assert s2.state.mic_volume == pytest.approx(0.2)
+        assert s2.state.bgm_repeat is False
+        assert s2.state.se_repeat is True
+        s2.clear_volume_preset(0, kind="bgm")
+        assert s2.state.bgm_presets[0].saved is False
+        assert s2.state.se_presets[0].saved is True
+
+    def test_音量パターンの範囲外はエラー(self, store: ConfigStore):
+        with pytest.raises(IndexError):
+            store.record_volume_preset(5, kind="bgm")

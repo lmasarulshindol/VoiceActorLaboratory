@@ -12,6 +12,8 @@ from typing import Any
 
 import numpy as np
 
+from stream_soundboard.voice_changer import VoiceChanger
+
 
 class AudioMixerError(Exception):
     """ミキサーの開始・操作に失敗したとき。"""
@@ -26,7 +28,10 @@ class _Playback:
     position: int = 0
     loop: bool = False
     gain: float = 1.0
+    kind: str = "se"
     finished: bool = False
+    fade_samples_left: int = 0
+    fade_samples_total: int = 0
 
 
 class AudioMixer:
@@ -57,13 +62,24 @@ class AudioMixer:
 
         self._mic_volume = 1.0
         self._playback_volume = 1.0
+        self._bgm_volume = 1.0
+        self._se_volume = 1.0
         self._mic_muted = False
+        self._voice = VoiceChanger(sample_rate=self.sample_rate)
 
         self._lock = threading.RLock()
         self._playbacks: dict[int, _Playback] = {}
         self._next_play_id = 1
         self._stream: Any = None
         self._running = False
+        self._monitor_stream: Any = None
+        self._monitor_device: int | None = None
+        self._monitor_generation = 0
+        self._monitor_timer: threading.Timer | None = None
+        self._monitor_lock = threading.Lock()
+        self._monitor_pending = np.zeros(0, dtype=np.float32)
+        self._last_monitor_block = np.zeros((0, self.channels), dtype=np.float32)
+        self.monitor_error: str | None = None
 
     def set_mic_volume(self, v: float) -> float:
         """マイク音量を設定（0.0〜1.0）。"""
@@ -72,15 +88,53 @@ class AudioMixer:
             return self._mic_volume
 
     def set_playback_volume(self, v: float) -> float:
-        """再生音量を設定（0.0〜1.0）。"""
+        """BGM と SE の音量を同じ値にする（0.0〜1.0）。"""
         with self._lock:
-            self._playback_volume = float(np.clip(v, 0.0, 1.0))
-            return self._playback_volume
+            clipped = float(np.clip(v, 0.0, 1.0))
+            self._playback_volume = clipped
+            self._bgm_volume = clipped
+            self._se_volume = clipped
+            return clipped
+
+    def set_bgm_volume(self, v: float) -> float:
+        """BGM 音量を設定（0.0〜1.0）。再生中の BGM にも効く。"""
+        with self._lock:
+            self._bgm_volume = float(np.clip(v, 0.0, 1.0))
+            return self._bgm_volume
+
+    def set_se_volume(self, v: float) -> float:
+        """SE 音量を設定（0.0〜1.0）。再生中の SE にも効く。"""
+        with self._lock:
+            self._se_volume = float(np.clip(v, 0.0, 1.0))
+            return self._se_volume
+
+    def set_kind_gain(self, kind: str, gain: float) -> float:
+        """再生中の BGM か SE に、枠ごとの初期音量を掛ける。"""
+        play_kind = kind if kind in ("bgm", "se") else "se"
+        clipped = float(np.clip(gain, 0.0, 1.0))
+        with self._lock:
+            for playback in self._playbacks.values():
+                if playback.kind == play_kind:
+                    playback.gain = clipped
+        return clipped
 
     def set_mic_muted(self, muted: bool) -> None:
         """マイクのミュート状態を設定。"""
         with self._lock:
             self._mic_muted = bool(muted)
+
+    def set_voice(
+        self,
+        *,
+        enabled: bool,
+        semitones: float,
+        mode: str,
+        formant: float = 0.0,
+    ) -> None:
+        """マイクのボイスチェンジを設定する。BGM / SE には効かない。"""
+        self._voice.configure(
+            enabled=enabled, semitones=semitones, mode=mode, formant=formant
+        )
 
     def is_running(self) -> bool:
         """ストリームが動作中か。"""
@@ -91,14 +145,19 @@ class AudioMixer:
         self,
         input_device: int | None,
         output_device: int | None,
+        monitor_device: int | None = None,
     ) -> None:
         """デュプレックス・ストリームを開始する。
 
+        monitor_device を渡すと、アプリ再生中だけその出力へコピーする。
+        喋っているあいだはヘッドホン出力を開かない。マイク音声はモニターへ出さない。
         既に動いていれば一度 stop してから再開する。
-        失敗時は AudioMixerError を送出する。
+        ミックス本体の失敗時は AudioMixerError を送出する。
+        モニターだけ失敗した場合はミックスを続行し、monitor_error に理由を入れる。
         """
         if self.is_running():
             self.stop()
+        self.monitor_error = None
 
         try:
             import sounddevice as sd
@@ -122,8 +181,14 @@ class AudioMixer:
         except Exception as exc:
             raise AudioMixerError(f"ストリームの開始に失敗しました: {exc}") from exc
 
+        kept_monitor = (
+            monitor_device
+            if monitor_device is not None and monitor_device != output_device
+            else None
+        )
         with self._lock:
             self._stream = stream
+            self._monitor_device = kept_monitor
             self._running = True
 
     def stop(self) -> None:
@@ -131,17 +196,136 @@ class AudioMixer:
         with self._lock:
             stream = self._stream
             self._stream = None
+            self._monitor_device = None
+            self._monitor_generation += 1
             self._running = False
+        self._cancel_monitor_timer()
+        monitor = self._take_monitor_stream()
+        with self._monitor_lock:
+            self._monitor_pending = np.zeros(0, dtype=np.float32)
 
+        for target in (stream, monitor):
+            if target is None:
+                continue
+            try:
+                target.stop()
+            except Exception:
+                pass
+            try:
+                target.close()
+            except Exception:
+                pass
+
+    def _ensure_monitor(self) -> None:
+        """再生が始まるときだけ、耳への出力を開く。"""
+        with self._lock:
+            device = self._monitor_device
+            running = self._running
+        if device is None or not running:
+            return
+        with self._monitor_lock:
+            already_open = self._monitor_stream is not None
+        if already_open:
+            self._schedule_monitor_idle_check()
+            return
+        try:
+            import sounddevice as sd
+
+            stream = self._open_monitor(sd, device)
+        except Exception as exc:
+            self.monitor_error = f"自分へのモニターを開始できませんでした: {exc}"
+            return
+        with self._lock:
+            stopped = self._monitor_device is None or not self._running
+        if stopped:
+            self._close_stream(stream)
+            return
+        with self._monitor_lock:
+            previous = self._monitor_stream
+            self._monitor_stream = stream
+        if previous is not None:
+            self._close_stream(previous)
+        self._schedule_monitor_idle_check()
+
+    def _schedule_monitor_idle_check(self) -> None:
+        self._cancel_monitor_timer()
+        generation = self._monitor_generation
+        timer = threading.Timer(0.35, self._close_monitor_if_idle, args=(generation,))
+        timer.daemon = True
+        with self._monitor_lock:
+            self._monitor_timer = timer
+        timer.start()
+
+    def _cancel_monitor_timer(self) -> None:
+        with self._monitor_lock:
+            timer = self._monitor_timer
+            self._monitor_timer = None
+        if timer is not None:
+            timer.cancel()
+
+    def _close_monitor_if_idle(self, generation: int) -> None:
+        """再生が終わったらヘッドホン出力を閉じて、声の戻りを止める。"""
+        if generation != self._monitor_generation:
+            return
+        with self._lock:
+            busy = bool(self._playbacks)
+        with self._monitor_lock:
+            pending = self._monitor_pending.shape[0] > 0
+            if busy or pending:
+                self._monitor_timer = None
+                rearm = True
+                stream = None
+            else:
+                stream = self._monitor_stream
+                self._monitor_stream = None
+                self._monitor_timer = None
+                rearm = False
         if stream is not None:
+            self._close_stream(stream)
+        if rearm:
+            self._schedule_monitor_idle_check()
+
+    def _take_monitor_stream(self) -> Any:
+        with self._monitor_lock:
+            stream = self._monitor_stream
+            self._monitor_stream = None
+            return stream
+
+    @staticmethod
+    def _close_stream(stream: Any) -> None:
+        try:
+            stream.stop()
+        except Exception:
+            pass
+        try:
+            stream.close()
+        except Exception:
+            pass
+
+    def _open_monitor(self, sd: Any, device: int) -> Any:
+        """アプリ音のコピー用出力を開く。"""
+        try:
+            info = sd.query_devices(device)
+            max_ch = int(info["max_output_channels"])
+        except Exception:
+            max_ch = 2
+        candidates = [2, 1] if max_ch >= 2 else [max(1, max_ch)]
+        last_error: Exception | None = None
+        for channels in candidates:
             try:
-                stream.stop()
-            except Exception:
-                pass
-            try:
-                stream.close()
-            except Exception:
-                pass
+                stream = sd.OutputStream(
+                    device=device,
+                    samplerate=self.sample_rate,
+                    channels=channels,
+                    blocksize=self.blocksize,
+                    dtype="float32",
+                    callback=self._monitor_callback,
+                )
+                stream.start()
+                return stream
+            except Exception as exc:
+                last_error = exc
+        raise AudioMixerError(str(last_error) if last_error else "モニターを開けません")
 
     def play(
         self,
@@ -149,6 +333,7 @@ class AudioMixer:
         *,
         loop: bool = False,
         gain: float = 1.0,
+        kind: str = "se",
     ) -> int:
         """float32 の (N,) または (N, C) を再生キューに追加する。
 
@@ -166,6 +351,8 @@ class AudioMixer:
             raise AudioMixerError("空のサンプルは再生できません")
 
         arr = self._match_channels(arr)
+        play_kind = kind if kind in ("bgm", "se") else "se"
+        self._ensure_monitor()
 
         with self._lock:
             play_id = self._next_play_id
@@ -176,6 +363,7 @@ class AudioMixer:
                 position=0,
                 loop=bool(loop),
                 gain=float(gain),
+                kind=play_kind,
             )
             return play_id
 
@@ -183,6 +371,62 @@ class AudioMixer:
         """指定した再生IDを停止する。"""
         with self._lock:
             self._playbacks.pop(int(play_id), None)
+
+    def stop_kind(self, kind: str) -> None:
+        """BGM か SE の再生だけ止める。"""
+        play_kind = kind if kind in ("bgm", "se") else "se"
+        with self._lock:
+            dead = [
+                play_id
+                for play_id, pb in self._playbacks.items()
+                if pb.kind == play_kind
+            ]
+            for play_id in dead:
+                self._playbacks.pop(play_id, None)
+
+    def fade_out_kind(self, kind: str, seconds: float = 1.0) -> None:
+        """BGM か SE を、指定秒数で音量0まで下げてから止める。
+
+        すでにフェード中のものは、音量が戻らないよう残り時間を維持する。
+        """
+        play_kind = kind if kind in ("bgm", "se") else "se"
+        if float(seconds) <= 0:
+            self.stop_kind(play_kind)
+            return
+        fade_len = max(1, int(round(self.sample_rate * float(seconds))))
+        with self._lock:
+            for pb in self._playbacks.values():
+                if pb.kind != play_kind or pb.fade_samples_left > 0:
+                    continue
+                pb.fade_samples_total = fade_len
+                pb.fade_samples_left = fade_len
+
+    def seek_kind(self, kind: str, ratio: float) -> bool:
+        """BGM か SE の再生位置を 0.0〜1.0 で移動する。フェード中なら解除する。"""
+        play_kind = kind if kind in ("bgm", "se") else "se"
+        ratio = float(np.clip(ratio, 0.0, 1.0))
+        moved = False
+        with self._lock:
+            for pb in self._playbacks.values():
+                if pb.kind != play_kind:
+                    continue
+                length = int(pb.samples.shape[0])
+                if length <= 0:
+                    continue
+                pb.position = min(length - 1, int(ratio * length))
+                pb.fade_samples_left = 0
+                pb.fade_samples_total = 0
+                moved = True
+        return moved
+
+    def playback_span(self, kind: str) -> tuple[int, int] | None:
+        """再生中の (位置サンプル, 長さサンプル)。無ければ None。"""
+        play_kind = kind if kind in ("bgm", "se") else "se"
+        with self._lock:
+            for pb in self._playbacks.values():
+                if pb.kind == play_kind:
+                    return int(pb.position), int(pb.samples.shape[0])
+        return None
 
     def stop_all_playback(self) -> None:
         """すべての再生を停止する。"""
@@ -243,12 +487,23 @@ class AudioMixer:
                         break
 
                 n = min(remaining, available)
+                if pb.fade_samples_total > 0:
+                    n = min(n, max(1, pb.fade_samples_left))
                 chunk = pb.samples[pb.position : pb.position + n]
-                mixed[write_pos : write_pos + n] += chunk * np.float32(pb.gain)
+                if pb.fade_samples_total > 0:
+                    idx = np.arange(n, dtype=np.float32)
+                    env = (pb.fade_samples_left - idx) / np.float32(pb.fade_samples_total)
+                    chunk = chunk * env.reshape(-1, 1)
+                    pb.fade_samples_left -= n
+                kind_vol = self._bgm_volume if pb.kind == "bgm" else self._se_volume
+                mixed[write_pos : write_pos + n] += chunk * np.float32(pb.gain * kind_vol)
                 pb.position += n
                 write_pos += n
                 remaining -= n
 
+                if pb.fade_samples_total > 0 and pb.fade_samples_left <= 0:
+                    finished_ids.append(play_id)
+                    break
                 if pb.position >= pb.samples.shape[0] and not pb.loop:
                     finished_ids.append(play_id)
                     break
@@ -275,14 +530,44 @@ class AudioMixer:
 
         frames = mic.shape[0]
         mic = self._match_channels(mic)
+        mic = self._voice.process(mic)
 
         with self._lock:
             mic_vol = 0.0 if self._mic_muted else self._mic_volume
-            play_vol = self._playback_volume
             playback = self._read_playback_block(frames)
 
-        out = mic * np.float32(mic_vol) + playback * np.float32(play_vol)
+        app_audio = playback
+        self._last_monitor_block = np.clip(app_audio, -1.0, 1.0).astype(np.float32)
+        out = mic * np.float32(mic_vol) + app_audio
         return np.clip(out, -1.0, 1.0).astype(np.float32)
+
+    def _push_monitor(self, block: np.ndarray) -> None:
+        """アプリ音をモニター用バッファへ積む。マイクは含めない。"""
+        if self._monitor_stream is None:
+            return
+        audio = np.asarray(block, dtype=np.float32)
+        if audio.ndim == 2:
+            audio = np.mean(audio, axis=1, dtype=np.float32)
+        else:
+            audio = audio.reshape(-1)
+        if audio.size == 0:
+            return
+        with self._monitor_lock:
+            self._monitor_pending = np.concatenate((self._monitor_pending, audio))
+            cap = max(self.blocksize * 8, self.sample_rate // 4)
+            if self._monitor_pending.shape[0] > cap:
+                self._monitor_pending = self._monitor_pending[-cap:]
+
+    def _pop_monitor(self, frames: int) -> np.ndarray:
+        """モニター出力へ渡す frames 分。足りなければ無音。"""
+        out = np.zeros(frames, dtype=np.float32)
+        with self._monitor_lock:
+            have = self._monitor_pending.shape[0]
+            n = min(frames, have)
+            if n:
+                out[:n] = self._monitor_pending[:n]
+                self._monitor_pending = self._monitor_pending[n:]
+        return out
 
     def _stream_callback(
         self,
@@ -296,3 +581,19 @@ class AudioMixer:
         del frames, time_info, status  # 未使用
         mixed = self._mix_block(indata)
         outdata[:] = mixed
+        self._push_monitor(self._last_monitor_block)
+
+    def _monitor_callback(
+        self,
+        outdata: np.ndarray,
+        frames: int,
+        time_info: Any,
+        status: Any,
+    ) -> None:
+        """スピーカー側。アプリで再生した音だけを出す。"""
+        del time_info, status
+        mono = self._pop_monitor(frames)
+        if outdata.ndim == 1 or outdata.shape[1] == 1:
+            outdata[:] = mono.reshape(outdata.shape)
+            return
+        outdata[:] = mono.reshape(-1, 1)

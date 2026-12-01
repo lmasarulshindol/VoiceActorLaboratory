@@ -23,12 +23,15 @@ def main() -> None:
 
     mixer = AudioMixer()
     mixer.set_mic_volume(store.state.mic_volume)
-    mixer.set_playback_volume(store.state.playback_volume)
+    mixer.set_bgm_volume(store.state.bgm_volume)
+    mixer.set_se_volume(store.state.se_volume)
 
     player = AudioPlayer(
         mixer=mixer,
-        volume=store.state.playback_volume,
+        volume=store.state.se_volume,
     )
+    mixer.set_bgm_volume(store.state.bgm_volume)
+    mixer.set_se_volume(store.state.se_volume)
 
     root = tk.Tk()
     StreamSoundboardWidget(root, store, player=player, mixer=mixer)
