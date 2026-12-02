@@ -44,7 +44,7 @@ def test_FUNC_009_export_relative_import_relink_and_invalid_no_mutation(tmp_path
     slot.category, slot.favorite = "雨", True
     s.cues().append(Cue(slot.slot_id, scene="第二幕", line="扉が開く"))
     export_profile(s, path)
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(encoding="utf-8"))
     assert data["slots"][3]["audio_path"] == "音.wav"
     name, missing = import_profile(s, path)
     assert not missing and name.endswith("(2)") and s.get_slots()[3].audio_path == str(wav)
@@ -54,7 +54,7 @@ def test_FUNC_009_export_relative_import_relink_and_invalid_no_mutation(tmp_path
     assert len(missing) == 1 and "枠 4" in missing[0]
     snap = s.snapshot()
     data["cues"][0]["slot_id"] = "unresolved"
-    path.write_text(json.dumps(data))
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     with pytest.raises(ValueError):
         import_profile(s, path)
     assert s.state == snap
@@ -147,7 +147,7 @@ def test_FUNC_008_opt_in_loopback_cli_validation_and_session_cleanup(tmp_path):
         assert not errors and seen == ["slot:40"]
         with pytest.raises(ValueError):
             send_action(path, "slot:41")
-        endpoint = json.loads(path.read_text())
+        endpoint = json.loads(path.read_text(encoding="utf-8"))
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
             for token, instant in (("wrong", time.time()), (endpoint["token"], 0)):
                 client.sendto(

@@ -146,6 +146,11 @@ class Appearance:
         )
         board.root.configure(background=bg)
         self.apply_classic(board.root, bg, panel, fg, accent)
+        for index, row in enumerate(board._volume_rows):
+            if state.compact:
+                row.grid(row=0, column=index, columnspan=1, sticky="ew", padx=2, pady=0)
+            else:
+                row.grid(row=index, column=0, columnspan=3, sticky="ew", padx=0, pady=1)
         for child, packing in board._preset_rows:
             if state.compact:
                 child.pack_forget()

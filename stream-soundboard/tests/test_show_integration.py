@@ -231,7 +231,15 @@ def test_UX_012_UX_014_performance_controls_remain_visible(
         b.appearance.scale.set(scale)
         b.appearance.update()
         tk_root.update()
-        for w in (b.performance.panic, b.performance.cue_row, b.live_list.list):
+        tree = b.live_list.list
+        first = tree.get_children()[0]
+        _, top, _, row_height = tree.bbox(first)
+        assert top + row_height <= tree.winfo_height()
+        assert tree.identify_row(top + row_height // 2) == first
+        for row in b._volume_rows:
+            assert row.grid_info()["row"] == 0
+            assert all(w.winfo_viewable() and w.winfo_width() >= 12 for w in row.winfo_children())
+        for w in (b.performance.panic, b.performance.cue_row, tree):
             assert w.winfo_viewable() and w.winfo_height() > 12
             assert w.winfo_rootx() + w.winfo_width() <= tk_root.winfo_rootx() + width
             assert w.winfo_rooty() + w.winfo_height() <= tk_root.winfo_rooty() + height

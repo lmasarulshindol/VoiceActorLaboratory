@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import gc
+import os
+import sys
 import tkinter as tk
 from concurrent.futures import Future
 from pathlib import Path
@@ -23,10 +26,11 @@ def _fake_devices():
 
 @pytest.fixture
 def tk_root():
-    try:
-        root = tk.Tk()
-    except tk.TclError:
-        pytest.skip("GUI環境がありません")
+    if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
+        pytest.skip("Tkの画面テストにはDISPLAYが必要です")
+    # Release widgets and Tcl interpreters from earlier tests on the Tk thread.
+    gc.collect()
+    root = tk.Tk()
     root.withdraw()
     yield root
     try:
@@ -77,4 +81,5 @@ def widget(tk_root, tmp_path: Path):
         # after_idle(_deferred_startup) をパッチ有効中に消化する
         tk_root.update_idletasks()
         tk_root.update()
-    return w
+    yield w
+    w._on_close()

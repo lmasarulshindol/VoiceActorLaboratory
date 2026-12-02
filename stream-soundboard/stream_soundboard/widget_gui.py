@@ -445,18 +445,23 @@ class StreamSoundboardWidget:
             if text in ("ミックス", "再生確認"):
                 self._edit_widgets.append(button)
 
+        volume_bank = tk.Frame(opts, bg=BG)
+        volume_bank.pack(fill="x", pady=(2, 0))
+        volume_bank.columnconfigure((0, 1, 2), weight=1, uniform="level")
+        self._volume_rows = []
         for label, var, handler in (
             ("マイク", self._mic_vol_var, self._on_mic_volume),
             ("BGM", self._bgm_vol_var, self._on_bgm_volume),
             ("SE", self._se_vol_var, self._on_se_volume),
         ):
-            vol_row = tk.Frame(opts, bg=BG)
-            vol_row.pack(fill="x", pady=(2, 0))
+            vol_row = tk.Frame(volume_bank, bg=BG)
+            self._volume_rows.append(vol_row)
             tk.Label(
-                vol_row, text=label, fg=FG_DIM, bg=BG, font=("Segoe UI", 8), width=6
+                vol_row, text=label, fg=FG_DIM, bg=BG, font=("Segoe UI", 8), width=4
             ).pack(side="left")
-            tk.Scale(
+            slider = tk.Scale(
                 vol_row,
+                length=48,
                 from_=0,
                 to=100,
                 resolution=1,
@@ -468,14 +473,14 @@ class StreamSoundboardWidget:
                 highlightthickness=0,
                 troughcolor=BTN_BG,
                 showvalue=False,
-            ).pack(side="left", fill="x", expand=True, padx=(4, 0))
+            )
             spin = tk.Spinbox(
                 vol_row,
                 from_=0,
                 to=100,
                 increment=1,
                 textvariable=var,
-                width=5,
+                width=3,
                 command=handler,
                 bg=BTN_BG,
                 fg="#e8ecf2",
@@ -485,7 +490,8 @@ class StreamSoundboardWidget:
                 justify="right",
                 font=("Segoe UI", 9),
             )
-            spin.pack(side="left", padx=(6, 0))
+            spin.pack(side="right", padx=(2, 0))
+            slider.pack(side="left", fill="x", expand=True, padx=(2, 0))
             spin.bind("<Return>", lambda e, fn=handler: self._on_volume_entry(e, fn))
             spin.bind("<FocusOut>", lambda e, fn=handler: self._on_volume_entry(e, fn))
 

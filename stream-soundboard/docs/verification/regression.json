@@ -5,13 +5,13 @@
   "failed": 0,
   "errors": 0,
   "skipped": 0,
-  "coverage_statements": 4908,
+  "coverage_statements": 4917,
   "coverage_missed": 1062,
   "coverage_percent": 78,
   "test_cases": [
     {
       "id": "tests.test_audio_devices.TestListDevices.test_入力デバイスは入力チャンネルがあるものだけ",
-      "seconds": 0.004
+      "seconds": 0.003
     },
     {
       "id": "tests.test_audio_devices.TestListDevices.test_出力デバイスは出力チャンネルがあるものだけ",
@@ -63,7 +63,7 @@
     },
     {
       "id": "tests.test_audio_mixer.TestAudioMixerInit.test_不正な初期化はValueError[kwargs0]",
-      "seconds": 0.0
+      "seconds": 0.001
     },
     {
       "id": "tests.test_audio_mixer.TestAudioMixerInit.test_不正な初期化はValueError[kwargs1]",
@@ -123,7 +123,7 @@
     },
     {
       "id": "tests.test_audio_mixer.TestMixBlock.test_2Dマイク入力",
-      "seconds": 0.0
+      "seconds": 0.001
     },
     {
       "id": "tests.test_audio_mixer.TestPlaybackQueue.test_playはIDを返しカウント増",
@@ -151,7 +151,7 @@
     },
     {
       "id": "tests.test_audio_mixer.TestPlaybackQueue.test_fade_outはもう片方を残す",
-      "seconds": 0.001
+      "seconds": 0.0
     },
     {
       "id": "tests.test_audio_mixer.TestPlaybackQueue.test_seek_kindは位置を動かしフェードを解除",
@@ -203,7 +203,7 @@
     },
     {
       "id": "tests.test_audio_mixer.TestStartStop.test_モニターコールバックはステレオへ広げる",
-      "seconds": 0.001
+      "seconds": 0.0
     },
     {
       "id": "tests.test_audio_mixer.TestStartStop.test_再生するまでモニターは開かない",
@@ -219,7 +219,7 @@
     },
     {
       "id": "tests.test_audio_player.TestAudioPlayerBasics.test_存在しないファイルはエラー",
-      "seconds": 0.002
+      "seconds": 0.003
     },
     {
       "id": "tests.test_audio_player.TestAudioPlayerBasics.test_非対応拡張子はエラー",
@@ -231,7 +231,7 @@
     },
     {
       "id": "tests.test_audio_player.TestAudioPlayerMixerPath.test_playがload_audioとmixer_playを呼ぶ",
-      "seconds": 0.002
+      "seconds": 0.003
     },
     {
       "id": "tests.test_audio_player.TestAudioPlayerMixerPath.test_stop_previousは同じ種類だけ止める",
@@ -259,11 +259,11 @@
     },
     {
       "id": "tests.test_audio_player.TestAudioPlayerMixerPath.test_mixer未起動ならフォールバック経路",
-      "seconds": 0.002
+      "seconds": 0.003
     },
     {
       "id": "tests.test_audio_player.TestAudioPlayerPlay.test_wav再生完了でコールバック",
-      "seconds": 0.054
+      "seconds": 0.053
     },
     {
       "id": "tests.test_audio_player.TestAudioPlayerPlay.test_stopはプロセスを終了",
@@ -275,11 +275,11 @@
     },
     {
       "id": "tests.test_audio_player.TestAudioPlayerPlay.test_build_play_command_ffplay優先",
-      "seconds": 0.001
+      "seconds": 0.002
     },
     {
       "id": "tests.test_config_store.TestSlotConfig.test_未割当はis_assignedがFalse",
-      "seconds": 0.0
+      "seconds": 0.001
     },
     {
       "id": "tests.test_config_store.TestSlotConfig.test_パスありはis_assignedがTrue",
@@ -299,15 +299,15 @@
     },
     {
       "id": "tests.test_config_store.TestConfigStore.test_初期スロットは40個",
-      "seconds": 0.002
+      "seconds": 0.003
     },
     {
       "id": "tests.test_config_store.TestConfigStore.test_リスナー追加と切替",
-      "seconds": 0.002
+      "seconds": 0.003
     },
     {
       "id": "tests.test_config_store.TestConfigStore.test_空のリスナー名はエラー",
-      "seconds": 0.002
+      "seconds": 0.003
     },
     {
       "id": "tests.test_config_store.TestConfigStore.test_最後のリスナーは削除不可",
@@ -335,35 +335,35 @@
     },
     {
       "id": "tests.test_config_store.TestConfigStore.test_保存と読込",
-      "seconds": 0.019
+      "seconds": 0.024
     },
     {
       "id": "tests.test_config_store.TestConfigStore.test_壊れたJSONは初期化",
-      "seconds": 0.002
-    },
-    {
-      "id": "tests.test_config_store.TestConfigStore.test_音量クランプ",
-      "seconds": 0.002
-    },
-    {
-      "id": "tests.test_config_store.TestConfigStore.test_リスナー別スロットは独立",
-      "seconds": 0.002
-    },
-    {
-      "id": "tests.test_config_store.TestConfigStore.test_snapshotは独立コピー",
       "seconds": 0.003
     },
     {
+      "id": "tests.test_config_store.TestConfigStore.test_音量クランプ",
+      "seconds": 0.003
+    },
+    {
+      "id": "tests.test_config_store.TestConfigStore.test_リスナー別スロットは独立",
+      "seconds": 0.003
+    },
+    {
+      "id": "tests.test_config_store.TestConfigStore.test_snapshotは独立コピー",
+      "seconds": 0.004
+    },
+    {
       "id": "tests.test_config_store.TestConfigStore.test_説明の保存とBGMへの割当",
-      "seconds": 0.011
+      "seconds": 0.013
     },
     {
       "id": "tests.test_config_store.TestConfigStore.test_旧フラット配列は同じ番号に残る",
-      "seconds": 0.009
+      "seconds": 0.01
     },
     {
       "id": "tests.test_config_store.TestConfigStore.test_旧区画はBGMのあとにSEが続く",
-      "seconds": 0.009
+      "seconds": 0.01
     },
     {
       "id": "tests.test_config_store.TestConfigStore.test_同じ枠の並べ替えは間を詰める",
@@ -375,7 +375,7 @@
     },
     {
       "id": "tests.test_config_store.TestConfigStore.test_開始と終了の説明は別々に残る",
-      "seconds": 0.011
+      "seconds": 0.012
     },
     {
       "id": "tests.test_config_store.TestConfigStore.test_同じ位置への移動は変えない",
@@ -387,15 +387,15 @@
     },
     {
       "id": "tests.test_config_store.TestConfigStore.test_初期音量は枠ごとに残る",
-      "seconds": 0.011
+      "seconds": 0.015
     },
     {
       "id": "tests.test_config_store.TestConfigStore.test_新フィールドの保存と読込",
-      "seconds": 0.011
+      "seconds": 0.014
     },
     {
       "id": "tests.test_config_store.TestConfigStore.test_旧JSONのvolumeからplayback_volumeへ移行",
-      "seconds": 0.015
+      "seconds": 0.016
     },
     {
       "id": "tests.test_config_store.TestConfigStore.test_playback_volume優先で旧volumeより勝つ",
@@ -407,11 +407,11 @@
     },
     {
       "id": "tests.test_config_store.TestConfigStore.test_音量パターンの記録と読込",
-      "seconds": 0.011
+      "seconds": 0.015
     },
     {
       "id": "tests.test_config_store.TestConfigStore.test_音量パターンの範囲外はエラー",
-      "seconds": 0.002
+      "seconds": 0.003
     },
     {
       "id": "tests.test_help_content.TestHelpContent.test_トピックが揃っている",
@@ -435,7 +435,7 @@
     },
     {
       "id": "tests.test_phase1.test_UX_004_FUNC_003_meter_and_linked_limiter",
-      "seconds": 0.004
+      "seconds": 0.007
     },
     {
       "id": "tests.test_phase1.test_UX_006_UX_007_routes_and_stop",
@@ -467,19 +467,19 @@
     },
     {
       "id": "tests.test_phase1.test_UX_002_UX_006_live_actions",
-      "seconds": 0.949
+      "seconds": 1.069
     },
     {
       "id": "tests.test_phase1.test_FUNC_012_disconnected_stream_never_resumes",
-      "seconds": 0.177
+      "seconds": 0.169
     },
     {
       "id": "tests.test_phase2.test_UX_001_UX_011_combined_filters",
-      "seconds": 0.0
+      "seconds": 0.001
     },
     {
       "id": "tests.test_phase2.test_UX_001_slot_shortcut",
-      "seconds": 0.143
+      "seconds": 0.165
     },
     {
       "id": "tests.test_phase2.test_UX_005_cache_coalesces_bounds_and_retries",
@@ -487,7 +487,7 @@
     },
     {
       "id": "tests.test_phase2.test_UX_005_stop_during_decode",
-      "seconds": 0.15
+      "seconds": 0.173
     },
     {
       "id": "tests.test_phase2.test_FUNC_002_real_stereo_decode_output_and_monitor",
@@ -507,7 +507,7 @@
     },
     {
       "id": "tests.test_phase2.test_FUNC_010_multi_drop_is_atomic_and_locked",
-      "seconds": 0.166
+      "seconds": 0.193
     },
     {
       "id": "tests.test_phase3.test_UX_008_sample_accurate_crossfade_and_panic",
@@ -523,35 +523,35 @@
     },
     {
       "id": "tests.test_phase3.test_FUNC_007_gui_resolves_stable_slot_and_holds_missing",
-      "seconds": 0.18
+      "seconds": 0.212
     },
     {
       "id": "tests.test_phase3.test_UX_009_migration_backup_atomic_and_recovery",
-      "seconds": 0.029
+      "seconds": 0.032
     },
     {
       "id": "tests.test_phase4.test_UX_010_delete_undo_redo_branch_preserves_audio_state",
-      "seconds": 0.274
+      "seconds": 0.305
     },
     {
       "id": "tests.test_phase4.test_FUNC_009_export_relative_import_relink_and_invalid_no_mutation",
-      "seconds": 0.013
+      "seconds": 0.012
     },
     {
       "id": "tests.test_phase4.test_FUNC_011_script_link_and_scene_survive_reorder",
-      "seconds": 0.186
+      "seconds": 0.207
     },
     {
       "id": "tests.test_phase4.test_UX_013_waveform_short_transient_region_seek_and_stop",
-      "seconds": 0.001
+      "seconds": 0.002
     },
     {
       "id": "tests.test_phase4.test_UX_012_FUNC_013_fonts_theme_compact_and_focus",
-      "seconds": 0.243
+      "seconds": 0.268
     },
     {
       "id": "tests.test_phase4.test_UX_014_labels_and_tooltips_without_color",
-      "seconds": 0.199
+      "seconds": 0.201
     },
     {
       "id": "tests.test_phase4.test_FUNC_008_opt_in_loopback_cli_validation_and_session_cleanup",
@@ -563,7 +563,7 @@
     },
     {
       "id": "tests.test_phase4.test_UX_005_FUNC_007_preview_does_not_advance_after_decoder_or_player_failure",
-      "seconds": 0.183
+      "seconds": 0.196
     },
     {
       "id": "tests.test_sample_loader.TestLoadAudioBasic.test_存在しないファイルはエラー",
@@ -575,7 +575,7 @@
     },
     {
       "id": "tests.test_sample_loader.TestLoadAudioBasic.test_モノラルWAVを読める",
-      "seconds": 0.001
+      "seconds": 0.002
     },
     {
       "id": "tests.test_sample_loader.TestLoadAudioBasic.test_ステレオをモノラルに変換",
@@ -587,7 +587,7 @@
     },
     {
       "id": "tests.test_sample_loader.TestLoadAudioBasic.test_リサンプルで長さが変わる",
-      "seconds": 0.002
+      "seconds": 0.001
     },
     {
       "id": "tests.test_sample_loader.TestLoadAudioBasic.test_ピーク正規化はしない",
@@ -619,19 +619,19 @@
     },
     {
       "id": "tests.test_sample_loader.TestFfmpegFallback.test_soundfile失敗かつffmpeg無しなら分かりやすいエラー",
-      "seconds": 0.002
+      "seconds": 0.001
     },
     {
       "id": "tests.test_show_integration.test_real_show_from_preload_to_reconnection",
-      "seconds": 0.474
+      "seconds": 0.542
     },
     {
       "id": "tests.test_show_integration.test_key_events_reach_board_and_respect_text_input",
-      "seconds": 0.301
+      "seconds": 0.337
     },
     {
       "id": "tests.test_show_integration.test_UX_006_all_edit_entry_points_stay_locked",
-      "seconds": 0.214
+      "seconds": 0.222
     },
     {
       "id": "tests.test_show_integration.test_FUNC_012_stereo_rejected_same_device_mono_reconnect",
@@ -639,19 +639,19 @@
     },
     {
       "id": "tests.test_show_integration.test_FUNC_010_native_drop_registration",
-      "seconds": 0.208
+      "seconds": 0.231
     },
     {
       "id": "tests.test_show_integration.test_UX_012_UX_014_performance_controls_remain_visible[760-960-1.0]",
-      "seconds": 0.281
+      "seconds": 0.295
     },
     {
       "id": "tests.test_show_integration.test_UX_012_UX_014_performance_controls_remain_visible[640-840-1.25]",
-      "seconds": 0.331
+      "seconds": 0.322
     },
     {
       "id": "tests.test_show_integration.test_UX_012_UX_014_performance_controls_remain_visible[640-840-1.5]",
-      "seconds": 0.29
+      "seconds": 0.323
     },
     {
       "id": "tests.test_voice_changer.TestVoiceChanger.test_無効なら入力のまま",
@@ -659,11 +659,11 @@
     },
     {
       "id": "tests.test_voice_changer.TestVoiceChanger.test_1オクターブ上は約2倍の周波数",
-      "seconds": 0.156
+      "seconds": 0.154
     },
     {
       "id": "tests.test_voice_changer.TestVoiceChanger.test_1オクターブ下は約半分の周波数",
-      "seconds": 0.144
+      "seconds": 0.173
     },
     {
       "id": "tests.test_voice_changer.TestVoiceChanger.test_ロボットは入力と違う",
@@ -671,7 +671,7 @@
     },
     {
       "id": "tests.test_voice_changer.TestVoiceChanger.test_声質を上げても高さを保つ",
-      "seconds": 0.035
+      "seconds": 0.034
     },
     {
       "id": "tests.test_voice_changer.TestVoiceChanger.test_半音は12で頭打ち",
@@ -691,123 +691,123 @@
     },
     {
       "id": "tests.test_widget_gui.TestWidgetInit.test_枠は40個で先頭に種別アイコン",
-      "seconds": 0.143
+      "seconds": 0.213
     },
     {
       "id": "tests.test_widget_gui.TestWidgetInit.test_初期ステータス",
-      "seconds": 0.157
+      "seconds": 0.229
     },
     {
       "id": "tests.test_widget_gui.TestWidgetInit.test_未割当ボタン表示",
-      "seconds": 0.158
+      "seconds": 0.194
     },
     {
       "id": "tests.test_widget_gui.TestLeftClickPlay.test_未割当はinfoダイアログ",
-      "seconds": 0.158
+      "seconds": 0.221
     },
     {
       "id": "tests.test_widget_gui.TestLeftClickPlay.test_キャンセルなら再生しない",
-      "seconds": 0.153
+      "seconds": 0.207
     },
     {
       "id": "tests.test_widget_gui.TestLeftClickPlay.test_OKなら再生する",
-      "seconds": 0.182
+      "seconds": 0.226
     },
     {
       "id": "tests.test_widget_gui.TestLeftClickPlay.test_欠落ファイルはエラー",
-      "seconds": 0.219
+      "seconds": 0.21
     },
     {
       "id": "tests.test_widget_gui.TestRightClickMenus.test_割当",
-      "seconds": 0.183
+      "seconds": 0.238
     },
     {
       "id": "tests.test_widget_gui.TestRightClickMenus.test_割当キャンセル",
-      "seconds": 0.168
+      "seconds": 0.212
     },
     {
       "id": "tests.test_widget_gui.TestRightClickMenus.test_ラベル変更",
-      "seconds": 0.196
+      "seconds": 0.244
     },
     {
       "id": "tests.test_widget_gui.TestRightClickMenus.test_割当削除",
-      "seconds": 0.172
+      "seconds": 0.224
     },
     {
       "id": "tests.test_widget_gui.TestListenerUI.test_リスナー切替でボタン更新",
-      "seconds": 0.191
+      "seconds": 0.265
     },
     {
       "id": "tests.test_widget_gui.TestListenerUI.test_リスナー追加",
-      "seconds": 0.173
+      "seconds": 0.27
     },
     {
       "id": "tests.test_widget_gui.TestOptions.test_停止ボタン",
-      "seconds": 0.189
+      "seconds": 0.259
     },
     {
       "id": "tests.test_widget_gui.TestOptions.test_最前面トグル",
-      "seconds": 0.267
+      "seconds": 0.224
     },
     {
       "id": "tests.test_widget_gui.TestHelpMenu.test_ヘルプメニューが存在する",
-      "seconds": 0.152
+      "seconds": 0.216
     },
     {
       "id": "tests.test_widget_gui.TestHelpMenu.test_ヘルプウィンドウを開ける",
-      "seconds": 0.173
+      "seconds": 0.25
     },
     {
       "id": "tests.test_widget_gui.TestHelpMenu.test_VB_CABLEサイトを開く",
-      "seconds": 0.167
+      "seconds": 0.236
     },
     {
       "id": "tests.test_widget_gui.TestDragReorder.test_クリックのままなら再生する",
-      "seconds": 0.163
+      "seconds": 0.229
     },
     {
       "id": "tests.test_widget_gui.TestDragReorder.test_ドラッグで並べ替えても種別は付いていく",
-      "seconds": 0.179
+      "seconds": 0.303
     },
     {
       "id": "tests.test_widget_gui.TestLayoutAndVolume.test_説明欄が保存され件数表示が変わる",
-      "seconds": 0.201
+      "seconds": 0.31
     },
     {
       "id": "tests.test_widget_gui.TestLayoutAndVolume.test_音量は0から100",
-      "seconds": 0.162
+      "seconds": 0.232
     },
     {
       "id": "tests.test_widget_gui.TestLayoutAndVolume.test_音量パターンはBGMとSEで別",
-      "seconds": 0.273
+      "seconds": 0.243
     },
     {
       "id": "tests.test_widget_gui.TestPlaybackControls.test_BGM再生は繰り返してSEを触らない",
-      "seconds": 0.173
+      "seconds": 0.244
     },
     {
       "id": "tests.test_widget_gui.TestPlaybackControls.test_稼働中の停止は2秒フェード",
-      "seconds": 0.168
+      "seconds": 0.269
     },
     {
       "id": "tests.test_widget_gui.TestPlaybackControls.test_フェード完了で停止表示",
-      "seconds": 0.16
+      "seconds": 0.273
     },
     {
       "id": "tests.test_widget_gui.TestPlaybackControls.test_繰り返しは枠ごとでシークできる",
-      "seconds": 0.182
+      "seconds": 0.275
     },
     {
       "id": "tests.test_widget_gui.TestPlaybackControls.test_SEは初期状態で繰り返さない",
-      "seconds": 0.164
+      "seconds": 0.301
     },
     {
       "id": "tests.test_widget_gui.TestPlaybackControls.test_別のBGMはフェードしてから再生する",
-      "seconds": 0.167
+      "seconds": 0.274
     },
     {
       "id": "tests.test_widget_gui.TestVoiceGui.test_高めプリセットがミキサーへ渡る",
-      "seconds": 0.159
+      "seconds": 0.284
     }
   ]
 }
