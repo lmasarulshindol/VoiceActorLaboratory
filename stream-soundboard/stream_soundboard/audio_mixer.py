@@ -33,6 +33,8 @@ class _Playback:
     finished: bool = False
     fade_samples_left: int = 0
     fade_samples_total: int = 0
+    fade_in_total: int = 0
+    fade_in_done: int = 0
 
 
 class AudioMixer:
@@ -378,6 +380,7 @@ class AudioMixer:
         loop: bool = False,
         gain: float = 1.0,
         kind: str = "se",
+        crossfade: float = 0.0,
     ) -> int:
         """float32 の (N,) または (N, C) を再生キューに追加する。
 
@@ -399,10 +402,15 @@ class AudioMixer:
         self._ensure_monitor()
 
         with self._lock:
+            fade_in = 0
+            if crossfade > 0 and play_kind == "bgm" and any(p.kind == "bgm" for p in self._playbacks.values()):
+                self.fade_out_kind("bgm", crossfade)
+                fade_in = max(1, round(self.sample_rate * crossfade))
             play_id = self._next_play_id
             self._next_play_id += 1
             self._playbacks[play_id] = _Playback(
                 play_id=play_id,
+                fade_in_total=fade_in,
                 samples=arr.copy() if arr.flags.writeable else arr,
                 position=0,
                 loop=bool(loop),
@@ -410,6 +418,12 @@ class AudioMixer:
                 kind=play_kind,
             )
             return play_id
+
+    def set_play_gain(self, play_id, gain):
+        with self._lock:
+            playback = self._playbacks.get(play_id)
+            if playback:
+                playback.gain = float(np.clip(gain, 0, 1))
 
     def stop_play(self, play_id: int) -> None:
         """指定した再生IDを停止する。"""
@@ -467,7 +481,7 @@ class AudioMixer:
         """再生中の (位置サンプル, 長さサンプル)。無ければ None。"""
         play_kind = kind if kind in ("bgm", "se") else "se"
         with self._lock:
-            for pb in self._playbacks.values():
+            for pb in reversed(self._playbacks.values()):
                 if pb.kind == play_kind:
                     return int(pb.position), int(pb.samples.shape[0])
         return None
@@ -537,6 +551,10 @@ class AudioMixer:
                 if pb.fade_samples_total > 0:
                     n = min(n, max(1, pb.fade_samples_left))
                 chunk = pb.samples[pb.position : pb.position + n]
+                if pb.fade_in_done < pb.fade_in_total:
+                    env = np.minimum(1., (pb.fade_in_done + np.arange(n, dtype=np.float32)) / pb.fade_in_total)
+                    chunk = chunk * env.reshape(-1, 1)
+                    pb.fade_in_done += n
                 if pb.fade_samples_total > 0:
                     idx = np.arange(n, dtype=np.float32)
                     env = (pb.fade_samples_left - idx) / np.float32(pb.fade_samples_total)

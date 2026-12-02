@@ -7,6 +7,8 @@ from functools import wraps
 from pathlib import Path
 from tkinter import messagebox, ttk
 
+from .cues import CueRunner
+
 MODES = ("準備", "リハーサル", "本番")
 INPUT_CLASSES = {"Entry", "TEntry", "Text", "Spinbox", "TSpinbox", "TCombobox", "Listbox"}
 
@@ -40,8 +42,7 @@ class PerformancePanel:
         self.mode = MODES[0]
         self.mode_var = tk.StringVar(value=self.mode)
         self.send_test = tk.BooleanVar(value=False)
-        self.next_index = 0
-        self.pending_cue = None
+        self.runner = CueRunner()
         self.fault = ""
         self.preflight_detail = ""
         self.channel_note = ""
@@ -166,6 +167,7 @@ class PerformancePanel:
                 self.mode_var.set(self.mode)
                 return
         self.panic_stop()
+        self.runner.reset()
         self.mode = name
         self.mode_var.set(name)
         self.send_test.set(False)
@@ -202,25 +204,38 @@ class PerformancePanel:
 
     def cancel(self):
         self.generation += 1
-        self.pending_cue = None
+        self.runner.cancel()
 
     def next_cue(self):
-        if self.pending_cue is not None:
-            return
-        slots = self.board.store.get_slots()
-        for i in range(self.next_index, len(slots)):
-            if slots[i].is_assigned():
-                self.pending_cue = i
-                self.board._play_slot(i)
-                if (self.pending_cue == i and slots[i].kind not in self.board._queued_play
-                        and slots[i].kind not in self.board.library.jobs):
-                    self.pending_cue = None
-                break
+        self.execute()
 
-    def started(self, index):
-        if self.pending_cue == index:
-            self.pending_cue = None
-            self.next_index = index + 1
+    def replay(self):
+        self.execute(replay=True)
+
+    def execute(self, replay=False):
+        board = self.board
+        sheet = board.store.sequence()
+        self.runner.sync(sheet)
+        ticket = self.runner.begin(replay)
+        if ticket is None:
+            return
+        cue = next(c for c in sheet if c.cue_id == ticket[1])
+        index = next((i for i,s in enumerate(board.store.get_slots()) if s.slot_id == cue.slot_id), None)
+        if index is None or not board.store.get_slots()[index].is_assigned():
+            board._set_status("キューの音源がありません。再割当またはスキップしてください")
+            self.runner.finish(ticket, False)
+        elif not board._play_slot(index, ticket=ticket):
+            self.runner.finish(ticket, False)
+        self.refresh()
+
+    def skip(self):
+        self.board.cancel_cue_request()
+        self.runner.skip()
+        self.refresh()
+
+    def previous(self):
+        self.board.cancel_cue_request()
+        self.runner.back()
         self.refresh()
 
     def refresh(self):
@@ -228,13 +243,22 @@ class PerformancePanel:
         target = b._output_var.get() or "未選択"
         route = "送出" if self.mode == "本番" or self.send_test.get() else "自己モニター試聴"
         lock = "編集可" if self.mode == "準備" else "編集ロック"
-        self.route.set(self.fault or f"{self.mode}・{lock}　{route}　出力: {target}　{self.channel_note}")
-        for i, slot in enumerate(b.store.get_slots()[self.next_index:], self.next_index):
-            if slot.is_assigned():
-                self.cue_text.set(f"次 {i+1:02d}　{slot.display_label(i)}　{slot.description}")
-                break
+        self.route.set(self.fault or f"{self.mode}・{lock}　{b.store.state.profile_types.get(b.store.state.current_listener,'リスナー')}　{route}　出力: {target}　{self.channel_note}")
+        sheet = b.store.sequence()
+        self.runner.sync(sheet)
+        if self.runner.current:
+            cue = sheet[self.runner.cursor]
+            slots = b.store.get_slots()
+            index = next((i for i,s in enumerate(slots) if s.slot_id == cue.slot_id), None)
+            slot = slots[index] if index is not None else None
+            title = slot.display_label(index) if slot and slot.is_assigned() else "音源なし"
+            notes = cue.line or (" → ".join(n for n in (slot.description, slot.end_description) if n) if slot else "")
+            state = self.runner.states.get(cue.cue_id, "待機")
+            self.cue_text.set(f"次 {self.runner.cursor+1}/{len(sheet)}　{cue.scene} {title}　{state}\n{notes}".strip())
         else:
-            self.cue_text.set("次のキュー　なし")
+            self.cue_text.set("キュー完了" if sheet else "次のキュー　なし")
+        if hasattr(b, "show"):
+            b.show.render()
 
     def tick(self):
         b = self.board

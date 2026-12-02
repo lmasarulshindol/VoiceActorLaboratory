@@ -30,6 +30,7 @@ class SoundLibrary:
         self.board = board
         self.cache = cache
         self.jobs = {}
+        self.serial = 0
         self.loading = {}
         self.visible = None
         self.query = tk.StringVar()
@@ -154,16 +155,30 @@ class SoundLibrary:
         self.board.performance.preflight_detail = f"メモリ準備済 {count}件"
         return ""
 
-    def request(self, kind, path, on_ready, on_error):
+    def request(self, kind, path, on_ready, on_error, *, ticket=None, layered=False):
         try:
             future = self.cache.request(self.key(path))
         except (OSError, ValueError) as exc:
             on_error(str(exc))
             return
-        self.jobs[kind] = (future, on_ready, on_error)
+        if not layered:
+            self.cancel_kind(kind)
+        self.serial += 1
+        self.jobs[(kind, self.serial)] = (future, on_ready, on_error, ticket)
         if not future.done():
             self.board._set_status(f"準備中: {Path(path).name}")
         self.poll()
+
+    def cancel_kind(self, kind):
+        for key, job in list(self.jobs.items()):
+            if key[0] == kind:
+                del self.jobs[key]
+                self.board.performance.runner.finish(job[3], False)
+
+    def cancel_ticket(self, ticket):
+        for key, job in list(self.jobs.items()):
+            if job[3] == ticket:
+                del self.jobs[key]
 
     def poll(self):
         changed = False
@@ -171,7 +186,7 @@ class SoundLibrary:
             if future.done():
                 del self.loading[key]
                 changed = True
-        for kind, (future, ready, error) in list(self.jobs.items()):
+        for kind, (future, ready, error, ticket) in list(self.jobs.items()):
             if future.done():
                 del self.jobs[kind]
                 try:

@@ -60,7 +60,6 @@ class AudioPlayer:
         self._on_finished: Optional[Callable[[], None]] = None
         self._mixer_play_id: Optional[int] = None
         self._mixer_ids: dict[str, int] = {}
-        self._cancelled_ids: set[int] = set()
         self._poll_stop = threading.Event()
         self._fallback_cancel = threading.Event()
         self._fallback_kind = None
@@ -113,7 +112,6 @@ class AudioPlayer:
         self._poll_stop.set()
         with self._lock:
             self._mixer_play_id = None
-            self._cancelled_ids.update(self._mixer_ids.values())
             self._mixer_ids.clear()
         if self.mixer is not None:
             self.mixer.stop_all_playback()
@@ -152,7 +150,8 @@ class AudioPlayer:
         gain: float = 1.0,
         require_mixer: bool = False,
         samples=None,
-    ) -> None:
+        crossfade: float = 0.0,
+    ) -> int | None:
         """音声を再生開始。存在しない/非対応なら例外。
 
         ミキサーがあり running なら load_audio → mixer.play。
@@ -169,7 +168,7 @@ class AudioPlayer:
             raise AudioPlayerError(f"非対応形式です: {suffix or '(拡張子なし)'}")
 
         if self._can_use_mixer():
-            self._play_via_mixer(
+            return self._play_via_mixer(
                 file_path,
                 on_finished=on_finished,
                 stop_previous=stop_previous,
@@ -177,8 +176,8 @@ class AudioPlayer:
                 kind=kind,
                 gain=gain,
                 samples=samples,
+                crossfade=crossfade,
             )
-            return
 
         if require_mixer:
             raise AudioPlayerError("ミックス出力が停止しました。再接続してください")
@@ -209,7 +208,8 @@ class AudioPlayer:
         kind: str,
         gain: float,
         samples=None,
-    ) -> None:
+        crossfade: float = 0.0,
+    ) -> int | None:
         from stream_soundboard.sample_loader import SampleLoaderError, load_audio
 
         assert self.mixer is not None
@@ -221,10 +221,10 @@ class AudioPlayer:
         except SampleLoaderError as exc:
             raise AudioPlayerError(str(exc)) from exc
 
-        if stop_previous:
+        if stop_previous and not crossfade:
             self._stop_mixer_kind(play_kind)
         play_id = self.mixer.play(
-            samples, loop=loop, gain=float(gain), kind=play_kind
+            samples, loop=loop, gain=float(gain), kind=play_kind, crossfade=crossfade
         )
         with self._lock:
             self._mixer_play_id = play_id
@@ -238,13 +238,12 @@ class AudioPlayer:
                 daemon=True,
             )
             thread.start()
+        return play_id
 
     def _stop_mixer_kind(self, kind: str) -> None:
         """ミキサー上の BGM か SE だけ止める。"""
         with self._lock:
             play_id = self._mixer_ids.pop(kind, None)
-            if play_id is not None:
-                self._cancelled_ids.add(play_id)
             if self._mixer_play_id == play_id:
                 self._mixer_play_id = None
         if self.mixer is not None:
@@ -259,8 +258,6 @@ class AudioPlayer:
         """ミキサー上の再生終了をポーリングしてコールバックを呼ぶ。"""
         while not self._poll_stop.is_set():
             with self._lock:
-                if play_id in self._cancelled_ids:
-                    return
                 if self._mixer_ids.get(kind) != play_id:
                     return
             if not self._is_mixer_play_active(play_id):
@@ -270,7 +267,7 @@ class AudioPlayer:
             return
 
         with self._lock:
-            if play_id in self._cancelled_ids or self._mixer_ids.get(kind) != play_id:
+            if self._mixer_ids.get(kind) != play_id:
                 return
             self._mixer_ids.pop(kind, None)
             if self._mixer_play_id == play_id:

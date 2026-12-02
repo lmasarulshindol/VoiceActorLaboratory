@@ -58,7 +58,7 @@ def test_UX_002_UX_006_live_actions(widget, tmp_path):
         widget.performance.change_mode("本番")
         widget.performance.next_cue()
         assert confirm.call_count == 1
-    assert widget.performance.next_index == 1
+    assert widget.performance.runner.cursor == 1
     widget._toggle_slot_kind(0)
     widget._description_vars[0].set("blocked")
     assert widget.store.get_slots()[0].kind == "se"
