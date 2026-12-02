@@ -12,6 +12,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path, PureWindowsPath
 from typing import Optional
 
+from stream_soundboard.audio_dsp import DynamicsSettings
 from stream_soundboard.voice_changer import clamp_semitones, normalize_voice_mode
 
 
@@ -33,6 +34,10 @@ class SlotConfig:
     kind: str = "se"  # "bgm" または "se"。先頭アイコンで示す
     loop: bool = False  # この枠だけ繰り返す
     volume: float = 1.0  # この枠の初期音量。BGM/SE音量に掛ける
+
+    category: str = ""
+    favorite: bool = False
+    shortcut: str = ""
 
     def is_assigned(self) -> bool:
         """音声ファイルが割り当て済みか。"""
@@ -82,6 +87,8 @@ class SoundboardState:
     bgm_volume: float = 1.0  # 0.0-1.0
     se_volume: float = 1.0  # 0.0-1.0
     mix_enabled: bool = True  # ミックス出力ON
+    channels: int = 1
+    dynamics: DynamicsSettings = field(default_factory=DynamicsSettings)
     limiter_ceiling: float | None = 1.0
     confirm_before_play: bool = True  # 再生前確認ダイアログ
     bgm_repeat: bool = True  # BGMは繰り返す
@@ -201,6 +208,8 @@ class ConfigStore:
             bgm_volume=bgm_volume,
             se_volume=se_volume,
             mix_enabled=mix_enabled,
+            channels=2 if raw.get("channels") == 2 else 1,
+            dynamics=DynamicsSettings.from_dict(raw.get("dynamics")),
             limiter_ceiling=(None if raw.get("limiter_ceiling", 1.0) is None
                              else max(0.1, _clamp_volume(raw.get("limiter_ceiling", 1.0)))),
             confirm_before_play=confirm_before_play,
@@ -238,6 +247,8 @@ class ConfigStore:
             "bgm_volume": self.state.bgm_volume,
             "se_volume": self.state.se_volume,
             "mix_enabled": self.state.mix_enabled,
+            "channels": self.state.channels,
+            "dynamics": asdict(self.state.dynamics),
             "limiter_ceiling": self.state.limiter_ceiling,
             "confirm_before_play": self.state.confirm_before_play,
             "bgm_repeat": self.state.bgm_repeat,
@@ -661,6 +672,9 @@ class ConfigStore:
             kind=kind,
             loop=bool(item["loop"]) if "loop" in item else kind == "bgm",
             volume=_slot_volume(item),
+            category=str(item.get("category") or ""),
+            favorite=bool(item.get("favorite", False)),
+            shortcut=str(item.get("shortcut") or "").lower(),
         )
 
     @staticmethod

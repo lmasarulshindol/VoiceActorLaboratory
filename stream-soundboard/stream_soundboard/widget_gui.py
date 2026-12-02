@@ -26,6 +26,9 @@ from stream_soundboard.audio_devices import (
     list_input_devices,
     list_output_devices,
 )
+from stream_soundboard.audio_cache import AudioCache
+from stream_soundboard.audio_settings import show_audio_settings
+from stream_soundboard.sound_library import SoundLibrary
 from stream_soundboard.performance import PerformancePanel, preparation_only
 from stream_soundboard.audio_mixer import AudioMixer, AudioMixerError
 from stream_soundboard.audio_player import AudioPlayer, AudioPlayerError
@@ -71,6 +74,7 @@ class StreamSoundboardWidget:
         store: ConfigStore,
         player: Optional[AudioPlayer] = None,
         mixer: Optional[AudioMixer] = None,
+        cache=None,
     ):
         self.root = root
         self.store = store
@@ -149,10 +153,14 @@ class StreamSoundboardWidget:
         self._edit_widgets = []
         self._help_windows: list[tk.Toplevel] = []
 
+        self.cache = cache if cache is not None else AudioCache()
         self._setup_window()
         self._build_menu()
         self._build_ui()
         self.performance = PerformancePanel(self)
+        self.library.bind_drop()
+        self._menubar.add_command(label="音声処理", command=lambda: show_audio_settings(self))
+        self.mixer.dynamics.settings = self.store.state.dynamics
         self._refresh_listener_combo()
         self._refresh_buttons()
         self._apply_always_on_top()
@@ -743,6 +751,7 @@ class StreamSoundboardWidget:
         self._context_menu.add_separator()
         self._context_menu.add_command(label="再生を停止", command=self._stop_playback)
 
+        self.library = SoundLibrary(self, body, self.cache)
         self._build_slot_list(body)
 
         footer = tk.Frame(self.root, bg=BG)
@@ -1053,6 +1062,7 @@ class StreamSoundboardWidget:
         if self.store.state.mix_enabled and not self.performance.fault:
             self._start_mix()
         self.performance.refresh()
+        self.library.preload()
 
     def _refresh_device_lists(self) -> None:
         try:
@@ -1174,7 +1184,13 @@ class StreamSoundboardWidget:
             self.mixer.set_se_volume(self.store.state.se_volume)
             self.mixer.set_mic_muted(bool(self._mic_mute_var.get()))
             self._apply_voice_to_mixer()
+            capacity = next(d.max_output_channels for d in self._output_devices if d.index == out_idx)
+            actual = self.mixer.configure_channels(self.store.state.channels, capacity)
+            self.player.channels = actual
             self.mixer.start(in_idx, out_idx, monitor_device=mon_idx)
+            self.performance.fault = ""
+            self.performance.channel_note = ("ステレオ非対応・モノラル使用" if actual != self.store.state.channels else "")
+            self.performance.refresh()
             self.store.set_monitor_device_name(mon_name)
             self.store.state.mix_enabled = True
             self._mix_enabled_var.set(True)
@@ -1784,7 +1800,13 @@ class StreamSoundboardWidget:
                         bg = "#3a6a4a"
                     else:
                         bg = "#2a4050" if path_ok else "#503030"
-                    btn.configure(text=label, bg=bg, fg="#e8ecf2")
+                    try:
+                        state = self.cache.state(self.library.key(slot.audio_path)) if path_ok else "欠落・再割当"
+                    except OSError:
+                        state = "欠落・再割当"
+                    title = f"{'★ ' if slot.favorite else ''}{label}"
+                    detail = "再生中" if playing else state.split(":")[0]
+                    btn.configure(text=f"{title}  [{detail}]", bg=bg, fg="#e8ecf2")
                 else:
                     btn.configure(text=label, bg="#2a3140", fg="#8a93a3")
                 self._sync_note(
@@ -1800,6 +1822,7 @@ class StreamSoundboardWidget:
                 self._sync_slot_volume(i, slot.volume)
             self._paint_repeat("bgm")
             self._paint_repeat("se")
+            self.library.filter()
         finally:
             self._desc_guard = False
             self._slot_vol_guard = False
@@ -1858,6 +1881,8 @@ class StreamSoundboardWidget:
 
     def _stop_kind(self, kind: str) -> None:
         label = "BGM" if kind == "bgm" else "SE"
+        self.library.jobs.pop(kind, None)
+        self.performance.pending_cue = None
         self._queued_play.pop(kind, None)
         self._cancel_switch_after(kind)
         if self._fading.get(kind):
@@ -2097,10 +2122,24 @@ class StreamSoundboardWidget:
                 self._set_status("試聴先がありません。自己モニターを選択してください")
                 return
         loop = bool(slot.loop)
-        if self._replace_needs_fade(kind, index):
-            self._queue_after_fade(kind, index, path, loop, label)
-            return
-        self._start_playback_now(index, kind, path, loop, label)
+        def ready(samples):
+            if self.store.get_slots()[index] is not slot or slot.audio_path != str(path):
+                self.performance.pending_cue = None
+                return
+            if self._replace_needs_fade(kind, index):
+                self._queue_after_fade(kind, index, path, loop, label, samples)
+            else:
+                self._start_playback_now(index, kind, path, loop, label, samples)
+
+        def failed(reason):
+            self.performance.pending_cue = None
+            self._refresh_buttons()
+            self._set_status(f"{label} の読込失敗: {reason}。再割当または再試行してください")
+
+        if self.mixer.is_running():
+            self.library.request(kind, path, ready, failed)
+        else:
+            ready(None)
 
     def _replace_needs_fade(self, kind: str, index: int) -> bool:
         """別のBGMへ切り替えるときだけ、今の曲をフェードしてから始める。"""
@@ -2122,12 +2161,14 @@ class StreamSoundboardWidget:
         path: Path,
         loop: bool,
         label: str,
+        samples=None,
     ) -> None:
         self._queued_play[kind] = {
             "index": index,
             "path": path,
             "loop": loop,
             "label": label,
+            "samples": samples,
         }
         if not self._fading.get(kind):
             fade = getattr(self.player, "fade_out", None)
@@ -2170,6 +2211,7 @@ class StreamSoundboardWidget:
         path: Path,
         loop: bool,
         label: str,
+        samples=None,
     ) -> None:
         self._apply_slot_volume_to_bar(index, only_if_playing=False)
         generation = self.performance.generation
@@ -2180,6 +2222,7 @@ class StreamSoundboardWidget:
                 kind=kind,
                 loop=loop,
                 gain=1.0,
+                samples=samples,
                 require_mixer=self.performance.mode == "本番" or self.store.state.mix_enabled,
             )
         except AudioPlayerError as exc:
@@ -2229,7 +2272,7 @@ class StreamSoundboardWidget:
         self._show_span(kind, 0, 0)
         if job is not None:
             self._start_playback_now(
-                job["index"], kind, job["path"], job["loop"], job["label"]
+                job["index"], kind, job["path"], job["loop"], job["label"], job.get("samples")
             )
             return
         self._refresh_buttons()
@@ -2315,6 +2358,7 @@ class StreamSoundboardWidget:
                 if generation == self.performance.generation:
                     self._on_play_finished(index, kind)
             self.performance.tick()
+            self.library.poll()
             self._sync_transport()
         finally:
             try:
@@ -2336,6 +2380,7 @@ class StreamSoundboardWidget:
 
     def _stop_playback(self) -> None:
         self.performance.cancel()
+        self.library.jobs.clear()
         self._cancel_volume_fade()
         self._queued_play.clear()
         for kind in ("bgm", "se"):
@@ -2505,6 +2550,7 @@ class StreamSoundboardWidget:
             except tk.TclError:
                 pass
             self._poll_after = None
+        self.library.close()
         self.player.stop()
         self.mixer.stop()
         self.store.save()

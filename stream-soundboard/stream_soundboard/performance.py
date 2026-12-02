@@ -44,6 +44,7 @@ class PerformancePanel:
         self.pending_cue = None
         self.fault = ""
         self.preflight_detail = ""
+        self.channel_note = ""
         self.generation = 0
         self.frame = ttk.Frame(board.root, padding=(8, 4))
         self.frame.pack(fill="x", before=board.root.pack_slaves()[0])
@@ -110,6 +111,12 @@ class PerformancePanel:
 
     def _key(self, event):
         action = action_for_key(event.keysym, event.widget.winfo_class(), bool(event.state & 0x8))
+        if not action and event.widget.winfo_class() not in INPUT_CLASSES and not event.state & 0x0c:
+            key = event.keysym.lower()
+            for i, slot in enumerate(self.board.store.get_slots()):
+                if slot.shortcut and slot.shortcut == key:
+                    action = f"slot:{i+1}"
+                    break
         if action:
             self.dispatch(action)
             return "break"
@@ -138,7 +145,7 @@ class PerformancePanel:
                    if s.is_assigned() and not Path(s.audio_path).is_file()]
         if missing:
             return "欠落音源を再割当してください: " + "、".join(missing)
-        return ""
+        return b.library.preflight()
 
     def change_mode(self, name):
         if name not in MODES or name == self.mode:
@@ -205,7 +212,8 @@ class PerformancePanel:
             if slots[i].is_assigned():
                 self.pending_cue = i
                 self.board._play_slot(i)
-                if self.pending_cue == i and slots[i].kind not in self.board._queued_play:
+                if (self.pending_cue == i and slots[i].kind not in self.board._queued_play
+                        and slots[i].kind not in self.board.library.jobs):
                     self.pending_cue = None
                 break
 
@@ -220,7 +228,7 @@ class PerformancePanel:
         target = b._output_var.get() or "未選択"
         route = "送出" if self.mode == "本番" or self.send_test.get() else "自己モニター試聴"
         lock = "編集可" if self.mode == "準備" else "編集ロック"
-        self.route.set(self.fault or f"{self.mode}・{lock}　{route}　出力: {target}")
+        self.route.set(self.fault or f"{self.mode}・{lock}　{route}　出力: {target}　{self.channel_note}")
         for i, slot in enumerate(b.store.get_slots()[self.next_index:], self.next_index):
             if slot.is_assigned():
                 self.cue_text.set(f"次 {i+1:02d}　{slot.display_label(i)}　{slot.description}")

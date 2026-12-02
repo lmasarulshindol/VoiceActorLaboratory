@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Union
 
@@ -189,6 +190,46 @@ def _load_with_ffmpeg(path: Path) -> tuple[np.ndarray, int]:
         data = raw
 
     return data.astype(np.float32, copy=False), sample_rate
+
+
+def load_prepared(path: Path, rate: int, channels: int) -> np.ndarray:
+    """Decode long/unknown media to a temporary mapping, keeping heap use bounded."""
+    import soundfile as sf
+    try:
+        info = sf.info(str(path))
+        decoded_bytes = info.frames * max(info.channels, channels) * 4 * max(1, rate / info.samplerate)
+    except (RuntimeError, ValueError):
+        decoded_bytes = float("inf")
+    if decoded_bytes <= 32 * 1024 * 1024:
+        result = load_audio(path, target_sr=rate, target_channels=channels)
+    else:
+        ffmpeg = shutil.which("ffmpeg")
+        if ffmpeg:
+            with tempfile.TemporaryFile() as pcm:
+                run = subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-i", str(path),
+                                      "-map", "0:a:0", "-f", "f32le", "-ar", str(rate),
+                                      "-ac", str(channels), "pipe:1"], stdout=pcm, stderr=subprocess.PIPE)
+                if run.returncode or not pcm.tell():
+                    raise SampleLoaderError(run.stderr.decode(errors="replace")[-350:] or "音源が空です")
+                result = np.memmap(pcm, dtype="<f4", mode="r", shape=(pcm.tell() // 4 // channels, channels))
+        else:
+            # libsndfile-only installations also support long WAV/FLAC files.
+            with sf.SoundFile(str(path)) as source, tempfile.TemporaryFile() as pcm:
+                total = max(1, round(len(source) * rate / source.samplerate))
+                for start in range(0, total, 65536):
+                    positions = np.arange(start, min(start + 65536, total)) * ((len(source)-1) / max(1, total-1))
+                    offset = int(positions[0])
+                    source.seek(offset)
+                    segment = source.read(int(positions[-1])-offset+2, dtype="float32", always_2d=True)
+                    segment = _convert_channels(segment, channels).reshape(-1, channels)
+                    x = np.arange(len(segment))
+                    block = np.column_stack([np.interp(positions-offset, x, column) for column in segment.T])
+                    pcm.write(block.astype("float32").tobytes())
+                result = np.memmap(pcm, dtype="float32", mode="r", shape=(total, channels))
+    if not result.size:
+        raise SampleLoaderError("音源が空です")
+    result.flags.writeable = False
+    return result
 
 
 def load_audio(

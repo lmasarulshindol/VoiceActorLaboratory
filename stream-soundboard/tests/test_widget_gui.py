@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import tkinter as tk
+from concurrent.futures import Future
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -42,6 +43,15 @@ def widget(tk_root, tmp_path: Path):
     store.state.mix_enabled = False
     player = MagicMock(spec=AudioPlayer)
     player.is_playing.return_value = False
+    player.channels = 1
+    player.sample_rate = 48000
+    # Isolate GUI transport tests from codec timing; integration tests use a real cache.
+    cache = MagicMock()
+    cache.key.side_effect = lambda path, sr, channels: (path, sr, channels)
+    cache.state.return_value = "準備済"
+    prepared = Future()
+    prepared.set_result(None)
+    cache.request.return_value = prepared
     mixer = MagicMock()
     mixer.is_running.return_value = False
     inputs, outputs, default_in, default_out = _fake_devices()
@@ -58,7 +68,7 @@ def widget(tk_root, tmp_path: Path):
         ),
         patch("stream_soundboard.widget_gui.find_device_by_name", return_value=default_out),
     ):
-        w = StreamSoundboardWidget(tk_root, store, player=player, mixer=mixer)
+        w = StreamSoundboardWidget(tk_root, store, player=player, mixer=mixer, cache=cache)
         # after_idle(_deferred_startup) をパッチ有効中に消化する
         tk_root.update_idletasks()
         tk_root.update()

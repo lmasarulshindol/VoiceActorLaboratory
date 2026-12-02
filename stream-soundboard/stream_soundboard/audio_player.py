@@ -151,6 +151,7 @@ class AudioPlayer:
         kind: str = "se",
         gain: float = 1.0,
         require_mixer: bool = False,
+        samples=None,
     ) -> None:
         """音声を再生開始。存在しない/非対応なら例外。
 
@@ -175,6 +176,7 @@ class AudioPlayer:
                 loop=loop,
                 kind=kind,
                 gain=gain,
+                samples=samples,
             )
             return
 
@@ -206,24 +208,21 @@ class AudioPlayer:
         loop: bool,
         kind: str,
         gain: float,
+        samples=None,
     ) -> None:
         from stream_soundboard.sample_loader import SampleLoaderError, load_audio
 
         assert self.mixer is not None
 
         play_kind = kind if kind in ("bgm", "se") else "se"
-        if stop_previous:
-            self._stop_mixer_kind(play_kind)
-
         try:
-            samples = load_audio(
-                file_path,
-                target_sr=self.sample_rate,
-                target_channels=self.channels,
-            )
+            if samples is None:
+                samples = load_audio(file_path, target_sr=self.sample_rate, target_channels=self.channels)
         except SampleLoaderError as exc:
             raise AudioPlayerError(str(exc)) from exc
 
+        if stop_previous:
+            self._stop_mixer_kind(play_kind)
         play_id = self.mixer.play(
             samples, loop=loop, gain=float(gain), kind=play_kind
         )

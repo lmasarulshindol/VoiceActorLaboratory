@@ -33,7 +33,11 @@ def main() -> None:
     mixer.set_bgm_volume(store.state.bgm_volume)
     mixer.set_se_volume(store.state.se_volume)
 
-    root = tk.Tk()
+    try:
+        from tkinterdnd2 import TkinterDnD
+        root = TkinterDnD.Tk()
+    except (ImportError, RuntimeError, tk.TclError):
+        root = tk.Tk()
     StreamSoundboardWidget(root, store, player=player, mixer=mixer)
     root.mainloop()
 

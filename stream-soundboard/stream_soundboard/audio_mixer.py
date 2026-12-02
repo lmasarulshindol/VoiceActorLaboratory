@@ -12,7 +12,7 @@ from typing import Any
 
 import numpy as np
 
-from stream_soundboard.audio_dsp import Limiter, Meters, peak
+from stream_soundboard.audio_dsp import Dynamics, Limiter, Meters, peak
 from stream_soundboard.voice_changer import VoiceChanger
 
 
@@ -62,6 +62,7 @@ class AudioMixer:
         self.blocksize = int(blocksize)
 
         self.meters = Meters()
+        self.dynamics = Dynamics(self.sample_rate)
         self.ceiling = 1.0
         self._send_app = True
         self._limit_mix = Limiter(self.sample_rate)
@@ -85,7 +86,7 @@ class AudioMixer:
         self._monitor_generation = 0
         self._monitor_timer: threading.Timer | None = None
         self._monitor_lock = threading.Lock()
-        self._monitor_pending = np.zeros(0, dtype=np.float32)
+        self._monitor_pending = np.zeros((0, self.channels), dtype=np.float32)
         self._last_monitor_block = np.zeros((0, self.channels), dtype=np.float32)
         self.monitor_error: str | None = None
 
@@ -143,6 +144,12 @@ class AudioMixer:
         self._voice.configure(
             enabled=enabled, semitones=semitones, mode=mode, formant=formant
         )
+
+    def configure_channels(self, requested, output_capacity):
+        self.stop()
+        self.channels = 2 if requested == 2 and output_capacity >= 2 else 1
+        self._monitor_pending = np.zeros((0, self.channels), np.float32)
+        return self.channels
 
     def set_send_app(self, enabled: bool) -> None:
         with self._lock:
@@ -203,7 +210,7 @@ class AudioMixer:
             stream = sd.Stream(
                 device=(input_device, output_device),
                 samplerate=self.sample_rate,
-                channels=self.channels,
+                channels=1 if self.channels == 1 else (1, self.channels),
                 blocksize=self.blocksize,
                 dtype="float32",
                 callback=self._stream_callback,
@@ -239,7 +246,7 @@ class AudioMixer:
         self._cancel_monitor_timer()
         monitor = self._take_monitor_stream()
         with self._monitor_lock:
-            self._monitor_pending = np.zeros(0, dtype=np.float32)
+            self._monitor_pending = np.zeros((0, self.channels), dtype=np.float32)
 
         for target in (stream, monitor):
             if target is None:
@@ -396,7 +403,7 @@ class AudioMixer:
             self._next_play_id += 1
             self._playbacks[play_id] = _Playback(
                 play_id=play_id,
-                samples=arr.copy(),
+                samples=arr.copy() if arr.flags.writeable else arr,
                 position=0,
                 loop=bool(loop),
                 gain=float(gain),
@@ -577,6 +584,7 @@ class AudioMixer:
             mic_vol = 0.0 if self._mic_muted else self._mic_volume
             bgm, se = self._read_playback_block(frames)
             mic = mic * np.float32(mic_vol)
+            mic, bgm = self.dynamics.process(mic, bgm)
             app_audio = bgm + se
             self._last_monitor_block = self._limit_monitor.process(app_audio, self.ceiling)
             raw = mic + app_audio if self._send_app else mic
@@ -591,10 +599,7 @@ class AudioMixer:
         if self._monitor_stream is None:
             return
         audio = np.asarray(block, dtype=np.float32)
-        if audio.ndim == 2:
-            audio = np.mean(audio, axis=1, dtype=np.float32)
-        else:
-            audio = audio.reshape(-1)
+        audio = self._match_channels(audio)
         if audio.size == 0:
             return
         with self._monitor_lock:
@@ -605,7 +610,7 @@ class AudioMixer:
 
     def _pop_monitor(self, frames: int) -> np.ndarray:
         """モニター出力へ渡す frames 分。足りなければ無音。"""
-        out = np.zeros(frames, dtype=np.float32)
+        out = np.zeros((frames, self.channels), dtype=np.float32)
         with self._monitor_lock:
             have = self._monitor_pending.shape[0]
             n = min(frames, have)
@@ -643,8 +648,8 @@ class AudioMixer:
         if status:
             self.buffer_events += 1
             self.last_stream_status = f"モニター: {status}"
-        mono = self._pop_monitor(frames)
+        audio = self._pop_monitor(frames)
         if outdata.ndim == 1 or outdata.shape[1] == 1:
-            outdata[:] = mono.reshape(outdata.shape)
-            return
-        outdata[:] = mono.reshape(-1, 1)
+            outdata[:] = audio.mean(axis=1).reshape(outdata.shape)
+        else:
+            outdata[:] = audio
