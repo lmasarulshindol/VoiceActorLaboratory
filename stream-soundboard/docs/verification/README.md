@@ -8,7 +8,8 @@
 | Phase 1 | 169 | 0 | 0 | 76% |
 | Phase 2 | 178 | 0 | 0 | 75% |
 | Phase 3 | 183 | 0 | 0 | 75% |
-| Phase 4 最終 | 200 | 0 | 0 | 78% |
+| Phase 4 最終（Linux） | 200 | 0 | 0 | 78% |
+| Phase 4 最終（Windows Server 2025） | 200 | 0 | 0 | 78% |
 
 Linux x86_64、CPython 3.12.16、Tk 9.0.4、Xorg仮想画面、pytest 9.2.0、NumPy 2.5.5。最終実行は対象4,917文中3,856文を通過。テスト名と所要時間は[全200ケースの実行ログ](regression.json)に記録した。同じ200ケースはCPython 3.13.5・Tk 8.6でもすべて成功した。計画時に静的に数えた156関数は、パラメーター展開を含む改修前の実行では158ケースだった。
 
@@ -28,7 +29,11 @@ BGM1音＋SE2音、ゲート・コンプレッサー・ダッキング有効で1
 
 Tk 8.6の日本語フォントを使い、実アプリの本番画面を760×960、標準文字、および640×840、125%文字、高コントラストで撮影した。3つの試験用WAVと仮想の機器名で同一のキューを実行している。[通常表示](live-view.png) ・ [コンパクト表示](compact-view.png)
 
-LinuxでPyInstaller 6.22.3のonedirをビルドし、既存のアプリ設定がない状態で配布バイナリを起動して「Stream Soundboard」メインウィンドウを確認した。Windows用EXE、マイク・VB-CABLE・通話アプリ・実物のStream Deckの組合せ、WindowsのDPI、初見参加者による操作試験はこの環境では実施していない。
+LinuxおよびGitHub ActionsのWindows Server 2025でPyInstaller 6.22.3のonedirをビルドした。両OSとも既存のアプリ設定がない状態で配布バイナリを起動し、「Stream Soundboard」メインウィンドウを確認した。WindowsではCPython 3.12.10の回帰200件が全件成功し、対象4,917文中3,850文を通過した。[Windows CI実行ログ](https://github.com/lmasarulshindol/VoiceActorLaboratory/actions/runs/46820326933)
+
+実マイク・VB-CABLE・通話アプリでの実送出、実物のStream Deck、OSのDPI切替・複数画面、初見参加者による操作試験は未実施。
+
+Windowsでの初回は197成功・2失敗・1スキップ。プロファイル共有テストの文字コードをUTF-8に固定し、640×840・文字150%でも音源一覧の先頭行と3つの音量操作が収まるようレイアウトを修正した。スキップされていた切断復旧テストはTk初期化エラーを確認し、テストセッション内では1つのTclインタープリターに各テスト専用のウィンドウを作る方式に改めた。
 
 ## 再現
 
