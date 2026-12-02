@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Optional
 
 from stream_soundboard.voice_changer import clamp_semitones, normalize_voice_mode
@@ -43,7 +43,7 @@ class SlotConfig:
         if self.label.strip():
             return self.label.strip()
         if self.audio_path:
-            return Path(self.audio_path).stem
+            return PureWindowsPath(self.audio_path).stem
         return f"枠 {index + 1}"
 
 
@@ -82,6 +82,7 @@ class SoundboardState:
     bgm_volume: float = 1.0  # 0.0-1.0
     se_volume: float = 1.0  # 0.0-1.0
     mix_enabled: bool = True  # ミックス出力ON
+    limiter_ceiling: float | None = 1.0
     confirm_before_play: bool = True  # 再生前確認ダイアログ
     bgm_repeat: bool = True  # BGMは繰り返す
     se_repeat: bool = False  # SEは1回
@@ -200,6 +201,8 @@ class ConfigStore:
             bgm_volume=bgm_volume,
             se_volume=se_volume,
             mix_enabled=mix_enabled,
+            limiter_ceiling=(None if raw.get("limiter_ceiling", 1.0) is None
+                             else max(0.1, _clamp_volume(raw.get("limiter_ceiling", 1.0)))),
             confirm_before_play=confirm_before_play,
             bgm_repeat=bgm_repeat,
             se_repeat=se_repeat,
@@ -235,6 +238,7 @@ class ConfigStore:
             "bgm_volume": self.state.bgm_volume,
             "se_volume": self.state.se_volume,
             "mix_enabled": self.state.mix_enabled,
+            "limiter_ceiling": self.state.limiter_ceiling,
             "confirm_before_play": self.state.confirm_before_play,
             "bgm_repeat": self.state.bgm_repeat,
             "se_repeat": self.state.se_repeat,
@@ -312,7 +316,7 @@ class ConfigStore:
         if label is not None:
             slots[index].label = label.strip()
         elif not slots[index].label:
-            slots[index].label = Path(path).stem
+            slots[index].label = PureWindowsPath(path).stem
         if description is not None:
             slots[index].description = description.strip()
         return slots[index]

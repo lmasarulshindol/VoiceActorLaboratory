@@ -203,17 +203,27 @@ class TestOptions:
         assert "停止" in widget._status_var.get()
 
     def test_最前面トグル(self, widget: StreamSoundboardWidget):
+        # A withdrawn X11 window has no window-manager state. Check Tk requests there.
+        original = widget.root.attributes
+        calls = []
+        def attributes(*args):
+            calls.append(args)
+            return original(*args)
+        widget.root.attributes = attributes
         widget._always_on_top_var.set(False)
         widget._toggle_always_on_top()
         assert widget.store.state.always_on_top is False
         assert widget._status_var.get() == "最前面: OFF"
-        assert widget.root.attributes("-topmost") in (0, False, "0")
+        assert ("-topmost", False) in calls
+        calls.clear()
 
         widget._always_on_top_var.set(True)
         widget._toggle_always_on_top()
         assert widget.store.state.always_on_top is True
         assert widget._status_var.get() == "最前面: ON"
-        assert widget.root.attributes("-topmost") in (1, True, "1")
+        assert calls[-1] == ("-topmost", True)
+        if widget.root.tk.call("tk", "windowingsystem") == "win32":
+            assert original("-topmost") in (1, True, "1")
 
 
 class TestHelpMenu:

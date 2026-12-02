@@ -162,7 +162,9 @@ class TestAudioPlayerPlay:
         done = MagicMock()
         with patch("stream_soundboard.audio_player.sys") as mock_sys:
             mock_sys.platform = "win32"
-            with patch("winsound.PlaySound") as mock_ws:
+            winsound = MagicMock()
+            with patch.dict("sys.modules", {"winsound": winsound}):
+                mock_ws = winsound.PlaySound
                 p._on_finished = done
                 p._play_worker(wav_file)
                 mock_ws.assert_called_once()

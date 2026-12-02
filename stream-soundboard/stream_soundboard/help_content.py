@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from stream_soundboard import __version__
+
 APP_NAME = "Stream Soundboard"
-APP_VERSION = "1.0.0"
+APP_VERSION = __version__
 
 VB_CABLE_URL = "https://vb-audio.com/Cable/"
 

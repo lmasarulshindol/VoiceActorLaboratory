@@ -12,6 +12,7 @@ from typing import Any
 
 import numpy as np
 
+from stream_soundboard.audio_dsp import Limiter, Meters, peak
 from stream_soundboard.voice_changer import VoiceChanger
 
 
@@ -60,6 +61,13 @@ class AudioMixer:
         self.channels = int(channels)
         self.blocksize = int(blocksize)
 
+        self.meters = Meters()
+        self.ceiling = 1.0
+        self._send_app = True
+        self._limit_mix = Limiter(self.sample_rate)
+        self._limit_monitor = Limiter(self.sample_rate)
+        self.buffer_events = 0
+        self.last_stream_status = ""
         self._mic_volume = 1.0
         self._playback_volume = 1.0
         self._bgm_volume = 1.0
@@ -136,6 +144,28 @@ class AudioMixer:
             enabled=enabled, semitones=semitones, mode=mode, formant=formant
         )
 
+    def set_send_app(self, enabled: bool) -> None:
+        with self._lock:
+            self._send_app = bool(enabled)
+
+    def read_levels(self):
+        with self._lock:
+            return self.meters.read()
+
+    def stream_fault(self) -> str:
+        """Inspect PortAudio on the UI thread. A disconnected stream needs explicit restart."""
+        with self._lock:
+            main = self._stream
+        with self._monitor_lock:
+            monitor = self._monitor_stream
+        for name, stream in (("ミックス出力", main), ("自己モニター", monitor)):
+            try:
+                if stream is not None and not stream.active:
+                    return f"{name}が停止しました"
+            except Exception as exc:
+                return f"{name}を確認できません: {exc}"
+        return self.monitor_error or ""
+
     def is_running(self) -> bool:
         """ストリームが動作中か。"""
         with self._lock:
@@ -158,10 +188,13 @@ class AudioMixer:
         if self.is_running():
             self.stop()
         self.monitor_error = None
+        self.last_stream_status = ""
+        self.buffer_events = 0
+        stream = None
 
         try:
             import sounddevice as sd
-        except ImportError as exc:
+        except (ImportError, OSError) as exc:
             raise AudioMixerError(
                 "sounddevice がインストールされていません"
             ) from exc
@@ -179,6 +212,8 @@ class AudioMixer:
         except AudioMixerError:
             raise
         except Exception as exc:
+            if stream is not None:
+                self._close_stream(stream)
             raise AudioMixerError(f"ストリームの開始に失敗しました: {exc}") from exc
 
         kept_monitor = (
@@ -199,6 +234,8 @@ class AudioMixer:
             self._monitor_device = None
             self._monitor_generation += 1
             self._running = False
+            self._playbacks.clear()
+            self.meters = Meters()
         self._cancel_monitor_timer()
         monitor = self._take_monitor_stream()
         with self._monitor_lock:
@@ -432,6 +469,8 @@ class AudioMixer:
         """すべての再生を停止する。"""
         with self._lock:
             self._playbacks.clear()
+            with self._monitor_lock:
+                self._monitor_pending = self._monitor_pending[:0]
 
     def active_playback_count(self) -> int:
         """再生中の本数。"""
@@ -468,9 +507,10 @@ class AudioMixer:
             return mono
         return np.repeat(mono, dst_ch, axis=1)
 
-    def _read_playback_block(self, frames: int) -> np.ndarray:
+    def _read_playback_block(self, frames: int) -> tuple[np.ndarray, np.ndarray]:
         """再生中サンプルを合算して frames 分返す（gain 込み、playback_vol 前）。"""
         mixed = np.zeros((frames, self.channels), dtype=np.float32)
+        effects = np.zeros_like(mixed)
         finished_ids: list[int] = []
 
         for play_id, pb in self._playbacks.items():
@@ -496,7 +536,8 @@ class AudioMixer:
                     chunk = chunk * env.reshape(-1, 1)
                     pb.fade_samples_left -= n
                 kind_vol = self._bgm_volume if pb.kind == "bgm" else self._se_volume
-                mixed[write_pos : write_pos + n] += chunk * np.float32(pb.gain * kind_vol)
+                bus = mixed if pb.kind == "bgm" else effects
+                bus[write_pos : write_pos + n] += chunk * np.float32(pb.gain * kind_vol)
                 pb.position += n
                 write_pos += n
                 remaining -= n
@@ -511,7 +552,7 @@ class AudioMixer:
         for play_id in finished_ids:
             self._playbacks.pop(play_id, None)
 
-        return mixed
+        return mixed, effects
 
     def _mix_block(self, mic_block: np.ndarray) -> np.ndarray:
         """マイクブロックと再生をミックスして返す（テスト用に公開）。
@@ -534,12 +575,16 @@ class AudioMixer:
 
         with self._lock:
             mic_vol = 0.0 if self._mic_muted else self._mic_volume
-            playback = self._read_playback_block(frames)
-
-        app_audio = playback
-        self._last_monitor_block = np.clip(app_audio, -1.0, 1.0).astype(np.float32)
-        out = mic * np.float32(mic_vol) + app_audio
-        return np.clip(out, -1.0, 1.0).astype(np.float32)
+            bgm, se = self._read_playback_block(frames)
+            mic = mic * np.float32(mic_vol)
+            app_audio = bgm + se
+            self._last_monitor_block = self._limit_monitor.process(app_audio, self.ceiling)
+            raw = mic + app_audio if self._send_app else mic
+            out = self._limit_mix.process(raw, self.ceiling)
+            for name, signal in (("MIC", mic), ("BGM", bgm), ("SE", se)):
+                self.meters.measure(name, signal)
+            self.meters.measure("MIX", out, overload=peak(raw) > (self.ceiling or 1.0))
+            return out
 
     def _push_monitor(self, block: np.ndarray) -> None:
         """アプリ音をモニター用バッファへ積む。マイクは含めない。"""
@@ -578,10 +623,13 @@ class AudioMixer:
         status: Any,
     ) -> None:
         """sounddevice コールバック。"""
-        del frames, time_info, status  # 未使用
-        mixed = self._mix_block(indata)
-        outdata[:] = mixed
-        self._push_monitor(self._last_monitor_block)
+        del frames, time_info
+        with self._lock:
+            if status:
+                self.buffer_events += 1
+                self.last_stream_status = str(status)
+            outdata[:] = self._mix_block(indata)
+            self._push_monitor(self._last_monitor_block)
 
     def _monitor_callback(
         self,
@@ -591,7 +639,10 @@ class AudioMixer:
         status: Any,
     ) -> None:
         """スピーカー側。アプリで再生した音だけを出す。"""
-        del time_info, status
+        del time_info
+        if status:
+            self.buffer_events += 1
+            self.last_stream_status = f"モニター: {status}"
         mono = self._pop_monitor(frames)
         if outdata.ndim == 1 or outdata.shape[1] == 1:
             outdata[:] = mono.reshape(outdata.shape)
