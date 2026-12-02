@@ -2,67 +2,13 @@
 
 from __future__ import annotations
 
-import tkinter as tk
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
 from stream_soundboard import help_content
-from stream_soundboard.audio_devices import DeviceInfo
-from stream_soundboard.audio_player import AudioPlayer
-from stream_soundboard.config_store import ConfigStore
 from stream_soundboard.widget_gui import StreamSoundboardWidget
-
-
-def _fake_devices():
-    mic = DeviceInfo(0, "Test Mic", 1, 0, 48000.0)
-    out = DeviceInfo(1, "CABLE Input", 0, 2, 48000.0)
-    return [mic], [out], mic, out
-
-
-@pytest.fixture
-def tk_root():
-    try:
-        root = tk.Tk()
-    except tk.TclError:
-        pytest.skip("GUI環境がありません")
-    root.withdraw()
-    yield root
-    try:
-        root.destroy()
-    except tk.TclError:
-        pass
-
-
-@pytest.fixture
-def widget(tk_root, tmp_path: Path):
-    store = ConfigStore(tmp_path / "config.json")
-    store.load()
-    store.state.mix_enabled = False
-    player = MagicMock(spec=AudioPlayer)
-    player.is_playing.return_value = False
-    mixer = MagicMock()
-    mixer.is_running.return_value = False
-    inputs, outputs, default_in, default_out = _fake_devices()
-    with (
-        patch("stream_soundboard.widget_gui.list_input_devices", return_value=inputs),
-        patch("stream_soundboard.widget_gui.list_output_devices", return_value=outputs),
-        patch(
-            "stream_soundboard.widget_gui.get_default_input_device",
-            return_value=default_in,
-        ),
-        patch(
-            "stream_soundboard.widget_gui.get_default_output_device",
-            return_value=default_out,
-        ),
-        patch("stream_soundboard.widget_gui.find_device_by_name", return_value=default_out),
-    ):
-        w = StreamSoundboardWidget(tk_root, store, player=player, mixer=mixer)
-        # after_idle(_deferred_startup) をパッチ有効中に消化する
-        tk_root.update_idletasks()
-        tk_root.update()
-    return w
 
 
 class TestWidgetInit:
@@ -203,17 +149,27 @@ class TestOptions:
         assert "停止" in widget._status_var.get()
 
     def test_最前面トグル(self, widget: StreamSoundboardWidget):
+        # A withdrawn X11 window has no window-manager state. Check Tk requests there.
+        original = widget.root.attributes
+        calls = []
+        def attributes(*args):
+            calls.append(args)
+            return original(*args)
+        widget.root.attributes = attributes
         widget._always_on_top_var.set(False)
         widget._toggle_always_on_top()
         assert widget.store.state.always_on_top is False
         assert widget._status_var.get() == "最前面: OFF"
-        assert widget.root.attributes("-topmost") in (0, False, "0")
+        assert ("-topmost", False) in calls
+        calls.clear()
 
         widget._always_on_top_var.set(True)
         widget._toggle_always_on_top()
         assert widget.store.state.always_on_top is True
         assert widget._status_var.get() == "最前面: ON"
-        assert widget.root.attributes("-topmost") in (1, True, "1")
+        assert calls[-1] == ("-topmost", True)
+        if widget.root.tk.call("tk", "windowingsystem") == "win32":
+            assert original("-topmost") in (1, True, "1")
 
 
 class TestHelpMenu:

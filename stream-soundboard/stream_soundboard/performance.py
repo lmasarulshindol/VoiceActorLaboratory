@@ -1,0 +1,382 @@
+"""Mode policy, keyboard dispatch and the always-visible performance controls."""
+
+from __future__ import annotations
+
+import math
+import tkinter as tk
+from functools import wraps
+from pathlib import Path
+from tkinter import messagebox, ttk
+
+from .cues import CueRunner
+
+MODES = ("準備", "リハーサル", "本番")
+INPUT_CLASSES = {"Entry", "TEntry", "Text", "Spinbox", "TSpinbox", "TCombobox", "Listbox"}
+
+
+def preparation_only(fn):
+    @wraps(fn)
+    def guarded(board, *args, **kwargs):
+        if board.performance.mode == "準備":
+            return fn(board, *args, **kwargs)
+
+    return guarded
+
+
+def action_for_key(key, widget_class, alt=False):
+    key = key.lower()
+    if key == "escape":
+        return "stop_all"
+    if widget_class in INPUT_CLASSES:
+        return None
+    if alt and key in "123456789" and len(key) == 1:
+        return f"slot:{key}"
+    return {"space": "next", "f1": "stop_bgm", "f2": "stop_se", "m": "mute"}.get(key)
+
+
+def db(value):
+    return f"{20 * math.log10(value):.0f}" if value > 0.00001 else "−∞"
+
+
+class PerformancePanel:
+    def __init__(self, board):
+        self.board = board
+        self.mode = MODES[0]
+        self.mode_var = tk.StringVar(value=self.mode)
+        self.send_test = tk.BooleanVar(value=False)
+        self.runner = CueRunner()
+        self.fault = ""
+        self.preflight_detail = ""
+        self.channel_note = ""
+        self.buffer_note = ""
+        self.generation = 0
+        self.frame = ttk.Frame(board.root, padding=(8, 4))
+        self.frame.pack(fill="x", before=board.root.pack_slaves()[0])
+        row = ttk.Frame(self.frame)
+        row.pack(fill="x")
+        for name in MODES:
+            ttk.Radiobutton(
+                row,
+                text=name,
+                variable=self.mode_var,
+                value=name,
+                command=lambda n=name: self.change_mode(n),
+            ).pack(side="left")
+        self.check_send = ttk.Checkbutton(
+            row, text="送出試験", variable=self.send_test, command=self.toggle_test
+        )
+        self.check_send.pack(side="left")
+        self.panic = tk.Button(
+            row,
+            text="全音源 即時停止  Esc",
+            command=self.panic_stop,
+            fg="white",
+            bg="#8c2840",
+            activebackground="#742036",
+            activeforeground="white",
+            font=("TkDefaultFont", 10, "bold"),
+        )
+        self.panic.pack(side="right")
+        status = ttk.Frame(self.frame)
+        status.pack(fill="x")
+        self.route = tk.StringVar()
+        ttk.Label(status, textvariable=self.route, wraplength=550).pack(
+            side="left", fill="x", expand=True
+        )
+        ttk.Button(status, text="再接続", command=self.reconnect).pack(side="right")
+        meters = ttk.Frame(self.frame)
+        meters.pack(fill="x")
+        self.meter_labels = {}
+        self.bars = {}
+        for i, name in enumerate(("MIC", "BGM", "SE", "MIX")):
+            meters.columnconfigure(i, weight=1, uniform="meter")
+            label = ttk.Label(meters, text=f"{name}  無音")
+            label.grid(row=0, column=i, sticky="w")
+            bar = ttk.Progressbar(meters, maximum=60, length=50, takefocus=False)
+            bar.grid(row=1, column=i, sticky="ew", padx=(0, 4))
+            self.meter_labels[name], self.bars[name] = label, bar
+        self.cue_text = tk.StringVar(value="次のキュー　未登録")
+        cue_label = ttk.Label(self.frame, textvariable=self.cue_text)
+        cue_label.pack(fill="x", pady=(3, 0))
+        cue_label.bind(
+            "<Configure>", lambda e: cue_label.configure(wraplength=max(80, e.width - 4))
+        )
+        self.cue_row = ttk.Frame(self.frame)
+        self.cue_row.pack(fill="x")
+        ttk.Button(self.cue_row, text="再生・次へ　Space", command=self.next_cue).pack(side="right")
+        limiter = tk.Menu(board._menubar, tearoff=False)
+        self.limit = tk.StringVar(value=str(board.store.state.limiter_ceiling))
+        for label, value in (
+            ("上限 100%", 1.0),
+            ("上限 90%", 0.9),
+            ("上限 75%", 0.75),
+            ("無効", None),
+        ):
+            limiter.add_radiobutton(
+                label=label,
+                variable=self.limit,
+                value=str(value),
+                command=lambda v=value: self.set_limit(v),
+            )
+        board._menubar.add_cascade(label="リミッター", menu=limiter)
+        board.mixer.ceiling = board.store.state.limiter_ceiling
+        board.mixer.set_send_app(False)
+        self.refresh()
+
+    def set_limit(self, value):
+        if self.mode == "準備":
+            self.board.mixer.ceiling = self.board.store.state.limiter_ceiling = value
+            self.board.store.save()
+        self.limit.set(str(self.board.store.state.limiter_ceiling))
+
+    def install_keys(self):
+        root = self.board.root
+        tag = "SoundboardActions"
+        root.bind_class(tag, "<KeyPress>", self._key)
+
+        def install(w):
+            if tag not in w.bindtags():
+                w.bindtags((tag, *w.bindtags()))
+            for child in w.winfo_children():
+                if not isinstance(child, tk.Toplevel):
+                    install(child)
+
+        install(root)
+
+    def _key(self, event):
+        if event.state & 0x4:
+            key = event.keysym.lower()
+            if key in ("z", "y") and event.widget.winfo_class() not in INPUT_CLASSES:
+                self.board.editing.restore(-1 if key == "z" else 1)
+                return "break"
+            return
+        action = action_for_key(
+            event.keysym, event.widget.winfo_class(), bool(event.state & (0x8 | 0x20000))
+        )
+        if (
+            not action
+            and event.widget.winfo_class() not in INPUT_CLASSES
+            and not event.state & 0x0C
+        ):
+            key = event.keysym.lower()
+            for i, slot in enumerate(self.board.store.get_slots()):
+                if slot.shortcut and slot.shortcut == key:
+                    action = f"slot:{i + 1}"
+                    break
+        if action:
+            self.dispatch(action)
+            return "break"
+
+    def dispatch(self, action):
+        board = self.board
+        if action.startswith("slot:"):
+            i = int(action.partition(":")[2]) - 1
+            if 0 <= i < len(board.store.get_slots()):
+                board._play_slot(i)
+            return
+        actions = {
+            "next": self.next_cue,
+            "back": self.previous,
+            "skip": self.skip,
+            "replay": self.replay,
+            "stop_all": self.panic_stop,
+            "stop_bgm": lambda: board._stop_kind("bgm"),
+            "stop_se": lambda: board._stop_kind("se"),
+            "mute": self.mute,
+        }
+        actions[action]()
+
+    def mute(self):
+        self.board._mic_mute_var.set(not self.board._mic_mute_var.get())
+        self.board._toggle_mic_mute()
+
+    def preflight(self):
+        b = self.board
+        if self.fault or not b.mixer.is_running() or not b._output_var.get():
+            return self.fault or "ミックス出力を選び、再接続してください"
+        missing = [
+            s.display_label(i)
+            for i, s in enumerate(b.store.get_slots())
+            if s.is_assigned() and not Path(s.audio_path).is_file()
+        ]
+        if missing:
+            return "欠落音源を再割当してください: " + "、".join(missing)
+        return b.library.preflight()
+
+    def change_mode(self, name):
+        if name not in MODES or name == self.mode:
+            return
+        b = self.board
+        if name == "本番":
+            reason = self.preflight()
+            if reason:
+                self.mode_var.set(self.mode)
+                b._set_status(reason)
+                self.route.set(reason)
+                return
+            levels = " / ".join(label.cget("text") for label in self.meter_labels.values())
+            assigned = sum(s.is_assigned() for s in b.store.get_slots())
+            if not messagebox.askokcancel(
+                "本番を開始",
+                f"出力: {b._output_var.get()}\n登録音源: {assigned}件\n{levels}\n{self.preflight_detail}\n本番操作に切り替えますか？",
+                parent=b.root,
+            ):
+                self.mode_var.set(self.mode)
+                return
+        self.panic_stop()
+        self.runner.reset()
+        self.mode = name
+        self.mode_var.set(name)
+        self.send_test.set(False)
+        b.mixer.set_send_app(name == "本番")
+        self.apply_lock()
+        b._refresh_buttons()
+
+    def apply_lock(self):
+        b = self.board
+        editing = self.mode == "準備"
+        if editing:
+            b._profile_header.pack(before=b._live_controls, fill="x", padx=10, pady=3)
+            b._settings_toggle.pack(before=b._live_controls, fill="x", padx=10, pady=(0, 2))
+        else:
+            b._profile_header.pack_forget()
+            b._settings_toggle.pack_forget()
+            b._settings_frame.pack_forget()
+            b._settings_toggle.configure(text="設定を表示")
+        state = "normal" if editing else "disabled"
+        b._settings_toggle.configure(state=state)
+        b.listener_combo.configure(state="readonly" if editing else "disabled")
+        for w in (
+            b._edit_widgets
+            + b._kind_buttons
+            + b._loop_buttons
+            + b._volume_spins
+            + b._description_entries
+            + b._end_description_entries
+            + list(b._repeat_buttons.values())
+        ):
+            w.configure(state=state)
+        self.check_send.configure(state="disabled" if self.mode == "本番" else "normal")
+
+    def toggle_test(self):
+        if self.mode == "本番":
+            return
+        if self.send_test.get() and not self.board.mixer.is_running():
+            self.send_test.set(False)
+            self.board._set_status("送出試験にはミックス開始が必要です")
+            return
+        if self.send_test.get() and not messagebox.askokcancel(
+            "送出試験",
+            f"{self.board._output_var.get()} に音源を送りますか？",
+            parent=self.board.root,
+        ):
+            self.send_test.set(False)
+        self.panic_stop()
+        self.board.mixer.set_send_app(self.send_test.get())
+        self.refresh()
+
+    def panic_stop(self):
+        self.board._stop_playback()
+
+    def cancel(self):
+        self.generation += 1
+        self.runner.cancel()
+
+    def next_cue(self):
+        self.execute()
+
+    def replay(self):
+        self.execute(replay=True)
+
+    def execute(self, replay=False):
+        board = self.board
+        sheet = board.store.sequence()
+        self.runner.sync(sheet)
+        ticket = self.runner.begin(replay)
+        if ticket is None:
+            return
+        cue = next(c for c in sheet if c.cue_id == ticket[1])
+        index = next(
+            (i for i, s in enumerate(board.store.get_slots()) if s.slot_id == cue.slot_id), None
+        )
+        if index is None or not board.store.get_slots()[index].is_assigned():
+            board._set_status("キューの音源がありません。再割当またはスキップしてください")
+            self.runner.finish(ticket, False)
+        elif not board._play_slot(index, ticket=ticket):
+            self.runner.finish(ticket, False)
+        self.refresh()
+
+    def skip(self):
+        self.board.cancel_cue_request()
+        self.runner.skip()
+        self.board._refresh_buttons()
+
+    def previous(self):
+        self.board.cancel_cue_request()
+        self.runner.back()
+        self.board._refresh_buttons()
+
+    def refresh(self):
+        b = self.board
+        target = b._output_var.get() or "未選択"
+        route = "送出" if self.mode == "本番" or self.send_test.get() else "自己モニター試聴"
+        if not b.store.state.mix_enabled:
+            route = "端末の既定出力で試聴・送出停止"
+        lock = "編集可" if self.mode == "準備" else "編集ロック"
+        self.route.set(
+            self.fault
+            or f"{self.mode}・{lock}　{b.store.state.profile_types.get(b.store.state.current_listener, 'リスナー')}「{b.store.state.current_listener}」　{route}　出力: {target}　{self.channel_note}{self.buffer_note}"
+        )
+        sheet = b.store.sequence()
+        self.runner.sync(sheet)
+        if self.runner.current:
+            cue = sheet[self.runner.cursor]
+            slots = b.store.get_slots()
+            index = next((i for i, s in enumerate(slots) if s.slot_id == cue.slot_id), None)
+            slot = slots[index] if index is not None else None
+            title = slot.display_label(index) if slot and slot.is_assigned() else "音源なし"
+            notes = cue.line or (
+                " → ".join(n for n in (slot.description, slot.end_description) if n) if slot else ""
+            )
+            state = self.runner.states.get(cue.cue_id, "待機")
+            self.cue_text.set(
+                f"次 {self.runner.cursor + 1}/{len(sheet)}　{cue.scene} {title}　{state}\n{notes}".strip()
+            )
+        else:
+            self.cue_text.set("キュー完了" if sheet else "次のキュー　なし")
+        if hasattr(b, "show"):
+            b.show.render()
+
+    def tick(self):
+        b = self.board
+        fault = b.mixer.stream_fault()
+        if isinstance(fault, str) and fault and not self.fault:
+            self.fault = fault + "。機器を確認して「再接続」を押してください"
+            self.panic_stop()
+            b.mixer.stop()
+            self.refresh()
+        count = b.mixer.buffer_events
+        if isinstance(count, int):
+            note = f"　バッファ警告 {count}件: {b.mixer.last_stream_status}" if count else ""
+            if note != self.buffer_note:
+                self.buffer_note = note
+                self.refresh()
+        for name, level in b.mixer.read_levels().items():
+            value = max(0, 60 + 20 * math.log10(max(level.rms, 1e-6)))
+            self.bars[name]["value"] = min(value, 60)
+            state = " CLIP" if level.clipped else ""
+            self.meter_labels[name].configure(
+                text=f"{name}  {db(level.rms)} / {db(level.peak)} dB{state}"
+            )
+
+    def reconnect(self):
+        b = self.board
+        self.panic_stop()
+        b.mixer.stop()
+        b._refresh_device_lists()
+        b._start_mix()
+        if b.mixer.is_running():
+            self.fault = ""
+        elif not self.fault:
+            self.fault = "再接続失敗。準備モードで出力機器を確認してください"
+        self.refresh()

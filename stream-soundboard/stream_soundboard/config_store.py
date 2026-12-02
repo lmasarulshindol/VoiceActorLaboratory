@@ -6,12 +6,16 @@ JSONでリスナー一覧と、各リスナーのスロット40個
 
 from __future__ import annotations
 
-import json
+import math
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Optional
 
+from stream_soundboard.edit_history import EditHistory
+from stream_soundboard.cues import Cue, new_id
+from stream_soundboard.persistence import atomic_bytes, read_object, write_json
+from stream_soundboard.audio_dsp import DynamicsSettings
 from stream_soundboard.voice_changer import clamp_semitones, normalize_voice_mode
 
 
@@ -34,6 +38,13 @@ class SlotConfig:
     loop: bool = False  # この枠だけ繰り返す
     volume: float = 1.0  # この枠の初期音量。BGM/SE音量に掛ける
 
+    category: str = ""
+    favorite: bool = False
+    shortcut: str = ""
+    slot_id: str = field(default_factory=new_id)
+    loop_start: float = 0.0
+    loop_end: float = 1.0
+
     def is_assigned(self) -> bool:
         """音声ファイルが割り当て済みか。"""
         return bool(self.audio_path)
@@ -43,7 +54,7 @@ class SlotConfig:
         if self.label.strip():
             return self.label.strip()
         if self.audio_path:
-            return Path(self.audio_path).stem
+            return PureWindowsPath(self.audio_path).stem
         return f"枠 {index + 1}"
 
 
@@ -82,6 +93,18 @@ class SoundboardState:
     bgm_volume: float = 1.0  # 0.0-1.0
     se_volume: float = 1.0  # 0.0-1.0
     mix_enabled: bool = True  # ミックス出力ON
+    profile_types: dict[str, str] = field(default_factory=dict)
+    cue_sheets: dict[str, list[Cue]] = field(default_factory=dict)
+    multi_se: bool = False
+    crossfade: bool = False
+    fade_seconds: float = 2.0
+    contrast: bool = False
+    compact: bool = False
+    font_scale: float = 1.0
+    window_size: list[int] = field(default_factory=list)
+    channels: int = 1
+    dynamics: DynamicsSettings = field(default_factory=DynamicsSettings)
+    limiter_ceiling: float | None = 1.0
     confirm_before_play: bool = True  # 再生前確認ダイアログ
     bgm_repeat: bool = True  # BGMは繰り返す
     se_repeat: bool = False  # SEは1回
@@ -101,8 +124,16 @@ def _empty_presets() -> list[VolumePreset]:
     return [VolumePreset() for _ in range(PRESET_COUNT)]
 
 
+def _bounded(value, low, high, default):
+    try:
+        number = float(value)
+        return max(low, min(high, number)) if math.isfinite(number) else default
+    except (TypeError, ValueError):
+        return default
+
+
 def _clamp_volume(value: float) -> float:
-    return max(0.0, min(1.0, float(value)))
+    return _bounded(value, 0.0, 1.0, 1.0)
 
 
 def _slot_volume(item: dict) -> float:
@@ -124,8 +155,12 @@ class ConfigStore:
 
     def __init__(self, path: Path | str):
         self.path = Path(path)
+        self.notice = ""
+        self.read_only = False
+        self.original = {}
         self.state = SoundboardState()
         self._ensure_listener(self.state.current_listener)
+        self.history = EditHistory(self.state)
 
     def load(self) -> SoundboardState:
         """JSONから読み込み。無い/壊れている場合は初期状態。"""
@@ -134,15 +169,38 @@ class ConfigStore:
             return self.state
 
         try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            self._ensure_listener(self.state.current_listener)
+            content = self.path.read_bytes()
+        except OSError as exc:
+            self.read_only = True
+            self.notice = f"設定を読めません。保存を停止しました: {exc}"
             return self.state
+        try:
+            raw = read_object(content)
+        except (ValueError, UnicodeError):
+            atomic_bytes(self.path.with_suffix(".corrupt"), content)
+            for backup in (self.path.with_suffix(".previous.json"), self.path.with_suffix(".bak")):
+                try:
+                    content = backup.read_bytes()
+                    raw = read_object(content)
+                    self.notice = f"設定破損。バックアップ {backup.name} を読み込みました"
+                    break
+                except (OSError, ValueError):
+                    continue
+            else:
+                self.notice = "設定破損。元データを .corrupt に保管しました"
+                return self.state
+        version = raw.get("schema_version", 0)
+        if not isinstance(version, int) or version > 1:
+            self.notice = "未対応の設定バージョン。保存を停止しました"
+            self.read_only = True
+        elif version < 1 and not self.path.with_suffix(".bak").exists():
+            atomic_bytes(self.path.with_suffix(".bak"), content)
+        self.original = raw
 
         listeners = raw.get("listeners") or list(DEFAULT_LISTENERS)
         if not isinstance(listeners, list) or not listeners:
             listeners = list(DEFAULT_LISTENERS)
-        listeners = [str(x) for x in listeners]
+        listeners = list(dict.fromkeys(str(x) for x in listeners if str(x).strip())) or list(DEFAULT_LISTENERS)
 
         current = str(raw.get("current_listener") or listeners[0])
         if current not in listeners:
@@ -153,7 +211,30 @@ class ConfigStore:
             slots_raw = {}
         slots_by_listener: dict[str, list[SlotConfig]] = {}
         for name in listeners:
-            slots_by_listener[name] = self._parse_slots(slots_raw.get(name))
+            slots = slots_by_listener[name] = self._parse_slots(slots_raw.get(name))
+            seen = set()
+            for slot in slots:
+                if slot.slot_id in seen:
+                    slot.slot_id = new_id()
+                seen.add(slot.slot_id)
+                if slot.loop_end <= slot.loop_start:
+                    slot.loop_start, slot.loop_end = 0., 1.
+        types = raw.get("profile_types") or {}
+        sheets = raw.get("cue_sheets") or {}
+        profile_types = {n: str(types.get(n) or "リスナー") if isinstance(types, dict) else "リスナー" for n in listeners}
+        cue_sheets = {}
+        for name in listeners:
+            entries = sheets.get(name, []) if isinstance(sheets, dict) else []
+            parsed = []
+            seen = set()
+            for item in entries if isinstance(entries, list) else ():
+                if isinstance(item, dict) and item.get("slot_id"):
+                    cue = Cue.parse(item)
+                    if cue.cue_id in seen:
+                        cue.cue_id = new_id()
+                    seen.add(cue.cue_id)
+                    parsed.append(cue)
+            cue_sheets[name] = parsed
 
         always_on_top = bool(raw.get("always_on_top", True))
 
@@ -181,8 +262,8 @@ class ConfigStore:
         bgm_repeat = bool(raw.get("bgm_repeat", True))
         se_repeat = bool(raw.get("se_repeat", False))
         voice_enabled = bool(raw.get("voice_enabled", False))
-        voice_semitones = clamp_semitones(raw.get("voice_semitones", 0.0))
-        voice_formant = clamp_semitones(raw.get("voice_formant", 0.0))
+        voice_semitones = _bounded(raw.get("voice_semitones"), -12, 12, 0)
+        voice_formant = _bounded(raw.get("voice_formant"), -12, 12, 0)
         voice_mode = normalize_voice_mode(raw.get("voice_mode", "pitch"))
         bgm_presets, se_presets = self._parse_preset_banks(raw.get("volume_presets"))
 
@@ -200,6 +281,17 @@ class ConfigStore:
             bgm_volume=bgm_volume,
             se_volume=se_volume,
             mix_enabled=mix_enabled,
+            profile_types=profile_types, cue_sheets=cue_sheets,
+            multi_se=raw.get("multi_se") is True, crossfade=raw.get("crossfade") is True,
+            fade_seconds=_bounded(raw.get("fade_seconds"), 0, 15, 2),
+            contrast=raw.get("contrast") is True, compact=raw.get("compact") is True,
+            font_scale=_bounded(raw.get("font_scale"), .85, 1.5, 1),
+            window_size=raw["window_size"] if isinstance(raw.get("window_size"), list)
+                        and len(raw["window_size"]) == 2 and all(type(n) is int and n > 0 for n in raw["window_size"]) else [],
+            channels=2 if raw.get("channels") == 2 else 1,
+            dynamics=DynamicsSettings.from_dict(raw.get("dynamics")),
+            limiter_ceiling=(None if raw.get("limiter_ceiling", 1.0) is None
+                             else max(0.1, _clamp_volume(raw.get("limiter_ceiling", 1.0)))),
             confirm_before_play=confirm_before_play,
             bgm_repeat=bgm_repeat,
             se_repeat=se_repeat,
@@ -210,15 +302,27 @@ class ConfigStore:
             bgm_presets=bgm_presets,
             se_presets=se_presets,
         )
+        self.history = EditHistory(self.state)
+        if version == 0 and not self.read_only:
+            self.save()
         return self.state
 
     def save(self) -> None:
         """現在の状態をJSONに保存。"""
+        if self.read_only:
+            return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         # volume / playback_volume は SE 音量と同じ値で保存（後方互換）
         self.state.playback_volume = self.state.se_volume
         self.state.volume = self.state.se_volume
         payload = {
+            **self.original,
+            "schema_version": 1, "contrast": self.state.contrast, "compact": self.state.compact,
+            "font_scale": self.state.font_scale, "window_size": self.state.window_size,
+            "profile_types": self.state.profile_types,
+            "cue_sheets": {name: [asdict(c) for c in cues] for name, cues in self.state.cue_sheets.items()},
+            "multi_se": self.state.multi_se, "crossfade": self.state.crossfade,
+            "fade_seconds": self.state.fade_seconds,
             "listeners": self.state.listeners,
             "current_listener": self.state.current_listener,
             "slots_by_listener": {
@@ -235,6 +339,9 @@ class ConfigStore:
             "bgm_volume": self.state.bgm_volume,
             "se_volume": self.state.se_volume,
             "mix_enabled": self.state.mix_enabled,
+            "channels": self.state.channels,
+            "dynamics": asdict(self.state.dynamics),
+            "limiter_ceiling": self.state.limiter_ceiling,
             "confirm_before_play": self.state.confirm_before_play,
             "bgm_repeat": self.state.bgm_repeat,
             "se_repeat": self.state.se_repeat,
@@ -247,10 +354,22 @@ class ConfigStore:
                 "se": [asdict(preset) for preset in self.state.se_presets],
             },
         }
-        self.path.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        if self.path.exists():
+            previous = self.path.read_bytes()
+            try:
+                previous_data = read_object(previous)
+            except ValueError:
+                previous_data = {}
+            if previous_data.get("schema_version") == 1 and previous_data != payload:
+                atomic_bytes(self.path.with_suffix(".previous.json"), previous)
+        write_json(self.path, payload)
+        self.history.record(self.state)
+
+    def cues(self):
+        return self.state.cue_sheets.setdefault(self.state.current_listener, [])
+
+    def sequence(self):
+        return self.cues() or [Cue(s.slot_id, s.slot_id) for s in self.get_slots() if s.is_assigned()]
 
     def get_slots(self, listener: Optional[str] = None) -> list[SlotConfig]:
         """指定リスナー（省略時は現在）のスロット一覧。"""
@@ -282,6 +401,8 @@ class ConfigStore:
             raise KeyError(f"リスナーが存在しません: {name}")
         if len(self.state.listeners) <= 1:
             raise ValueError("最後のリスナーは削除できません")
+        self.state.profile_types.pop(name, None)
+        self.state.cue_sheets.pop(name, None)
         self.state.listeners.remove(name)
         self.state.slots_by_listener.pop(name, None)
         if self.state.current_listener == name:
@@ -312,7 +433,7 @@ class ConfigStore:
         if label is not None:
             slots[index].label = label.strip()
         elif not slots[index].label:
-            slots[index].label = Path(path).stem
+            slots[index].label = PureWindowsPath(path).stem
         if description is not None:
             slots[index].description = description.strip()
         return slots[index]
@@ -327,7 +448,7 @@ class ConfigStore:
         kept = slots[index].kind
         kept_loop = slots[index].loop
         kept_volume = slots[index].volume
-        slots[index] = SlotConfig(kind=kept, loop=kept_loop, volume=kept_volume)
+        slots[index] = SlotConfig(kind=kept, loop=kept_loop, volume=kept_volume, slot_id=slots[index].slot_id)
         return slots[index]
 
     def set_slot_label(
@@ -560,6 +681,8 @@ class ConfigStore:
         return deepcopy(self.state)
 
     def _ensure_listener(self, name: str) -> None:
+        self.state.profile_types.setdefault(name, "リスナー")
+        self.state.cue_sheets.setdefault(name, [])
         slots = self.state.slots_by_listener.get(name)
         if not isinstance(slots, list):
             self.state.slots_by_listener[name] = _empty_slots()
@@ -657,6 +780,12 @@ class ConfigStore:
             kind=kind,
             loop=bool(item["loop"]) if "loop" in item else kind == "bgm",
             volume=_slot_volume(item),
+            category=str(item.get("category") or ""),
+            favorite=bool(item.get("favorite", False)),
+            shortcut=str(item.get("shortcut") or "").lower(),
+            slot_id=str(item.get("slot_id") or new_id()),
+            loop_start=_bounded(item.get("loop_start"), 0, .999999, 0),
+            loop_end=_bounded(item.get("loop_end"), .000001, 1, 1),
         )
 
     @staticmethod

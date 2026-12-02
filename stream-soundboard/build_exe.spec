@@ -26,7 +26,7 @@ a = Analysis(
     ["main.py"],
     pathex=[],
     binaries=binaries,
-    datas=[],
+    datas=[],  # tkinterdnd2's hook selects the platform and Tcl major version
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},

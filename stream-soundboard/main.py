@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import argparse
+import sys
 import tkinter as tk
 from pathlib import Path
 
@@ -18,6 +20,20 @@ def default_config_path() -> Path:
 
 def main() -> None:
     config_path = default_config_path()
+    parser = argparse.ArgumentParser(description="Stream Soundboard")
+    parser.add_argument("--control", metavar="ACTION", help="起動中のボードに操作を送る")
+    args = parser.parse_args()
+    if args.control:
+        from stream_soundboard.control_api import send_action
+        try:
+            send_action(config_path.with_name("control.json"), args.control)
+        except (ValueError, KeyError, OSError) as exc:
+            if sys.stderr is None:
+                from tkinter import messagebox
+                messagebox.showerror("外部操作", f"外部操作を有効にしてください。{exc}")
+            else:
+                parser.exit(1, f"外部操作を受理できません: {exc}\n")
+        return
     store = ConfigStore(config_path)
     store.load()
 
@@ -34,6 +50,11 @@ def main() -> None:
     mixer.set_se_volume(store.state.se_volume)
 
     root = tk.Tk()
+    try:
+        from tkinterdnd2 import TkinterDnD
+        TkinterDnD.require(root)
+    except (ImportError, RuntimeError, tk.TclError):
+        store.notice = (store.notice + "　ファイルドロップを利用できません。右クリックで割り当ててください").strip()
     StreamSoundboardWidget(root, store, player=player, mixer=mixer)
     root.mainloop()
 

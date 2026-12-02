@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+import wave
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Optional
 
@@ -59,8 +60,9 @@ class AudioPlayer:
         self._on_finished: Optional[Callable[[], None]] = None
         self._mixer_play_id: Optional[int] = None
         self._mixer_ids: dict[str, int] = {}
-        self._cancelled_ids: set[int] = set()
         self._poll_stop = threading.Event()
+        self._fallback_cancel = threading.Event()
+        self._fallback_kind = None
         if self.mixer is not None:
             self.mixer.set_playback_volume(self.volume)
 
@@ -102,16 +104,23 @@ class AudioPlayer:
         """再生中の音声を停止。kind が bgm / se ならその種類だけ。"""
         if kind in ("bgm", "se"):
             self._stop_mixer_kind(kind)
+            if self._fallback_kind != kind:
+                return
+            self._stop_fallback()
             return
 
         self._poll_stop.set()
         with self._lock:
             self._mixer_play_id = None
-            self._cancelled_ids.update(self._mixer_ids.values())
             self._mixer_ids.clear()
         if self.mixer is not None:
             self.mixer.stop_all_playback()
+        self._stop_fallback()
+
+    def _stop_fallback(self):
         with self._lock:
+            self._fallback_cancel.set()
+            self._fallback_kind = None
             if self._process is not None:
                 try:
                     self._process.terminate()
@@ -126,7 +135,7 @@ class AudioPlayer:
                 try:
                     import winsound
 
-                    winsound.PlaySound(None, winsound.SND_PURGE)
+                    winsound.PlaySound(None, 0)
                 except Exception:
                     pass
                 self._winsound_active = False
@@ -139,7 +148,13 @@ class AudioPlayer:
         loop: bool = False,
         kind: str = "se",
         gain: float = 1.0,
-    ) -> None:
+        require_mixer: bool = False,
+        on_started=None,
+        on_error=None,
+        samples=None,
+        crossfade: float = 0.0,
+        loop_range=(0.0, 1.0),
+    ) -> int | None:
         """音声を再生開始。存在しない/非対応なら例外。
 
         ミキサーがあり running なら load_audio → mixer.play。
@@ -156,23 +171,30 @@ class AudioPlayer:
             raise AudioPlayerError(f"非対応形式です: {suffix or '(拡張子なし)'}")
 
         if self._can_use_mixer():
-            self._play_via_mixer(
+            return self._play_via_mixer(
                 file_path,
                 on_finished=on_finished,
                 stop_previous=stop_previous,
                 loop=loop,
                 kind=kind,
                 gain=gain,
+                samples=samples,
+                crossfade=crossfade,
+                loop_range=loop_range,
             )
-            return
 
+        if require_mixer:
+            raise AudioPlayerError("ミックス出力が停止しました。再接続してください")
         if stop_previous:
             self.stop()
 
-        self._on_finished = on_finished
+        with self._lock:
+            self._fallback_cancel = threading.Event()
+            cancel = self._fallback_cancel
+            self._fallback_kind = kind
         thread = threading.Thread(
             target=self._play_worker,
-            args=(file_path,),
+            args=(file_path, cancel, on_finished, on_started, on_error),
             daemon=True,
         )
         thread.start()
@@ -189,26 +211,25 @@ class AudioPlayer:
         loop: bool,
         kind: str,
         gain: float,
-    ) -> None:
+        samples=None,
+        crossfade: float = 0.0,
+        loop_range=(0.0, 1.0),
+    ) -> int | None:
         from stream_soundboard.sample_loader import SampleLoaderError, load_audio
 
         assert self.mixer is not None
 
         play_kind = kind if kind in ("bgm", "se") else "se"
-        if stop_previous:
-            self._stop_mixer_kind(play_kind)
-
         try:
-            samples = load_audio(
-                file_path,
-                target_sr=self.sample_rate,
-                target_channels=self.channels,
-            )
+            if samples is None:
+                samples = load_audio(file_path, target_sr=self.sample_rate, target_channels=self.channels)
         except SampleLoaderError as exc:
             raise AudioPlayerError(str(exc)) from exc
 
+        if stop_previous and not crossfade:
+            self._stop_mixer_kind(play_kind)
         play_id = self.mixer.play(
-            samples, loop=loop, gain=float(gain), kind=play_kind
+            samples, loop=loop, gain=float(gain), kind=play_kind, crossfade=crossfade, loop_range=loop_range
         )
         with self._lock:
             self._mixer_play_id = play_id
@@ -222,13 +243,12 @@ class AudioPlayer:
                 daemon=True,
             )
             thread.start()
+        return play_id
 
     def _stop_mixer_kind(self, kind: str) -> None:
         """ミキサー上の BGM か SE だけ止める。"""
         with self._lock:
             play_id = self._mixer_ids.pop(kind, None)
-            if play_id is not None:
-                self._cancelled_ids.add(play_id)
             if self._mixer_play_id == play_id:
                 self._mixer_play_id = None
         if self.mixer is not None:
@@ -243,8 +263,6 @@ class AudioPlayer:
         """ミキサー上の再生終了をポーリングしてコールバックを呼ぶ。"""
         while not self._poll_stop.is_set():
             with self._lock:
-                if play_id in self._cancelled_ids:
-                    return
                 if self._mixer_ids.get(kind) != play_id:
                     return
             if not self._is_mixer_play_active(play_id):
@@ -254,7 +272,7 @@ class AudioPlayer:
             return
 
         with self._lock:
-            if play_id in self._cancelled_ids or self._mixer_ids.get(kind) != play_id:
+            if self._mixer_ids.get(kind) != play_id:
                 return
             self._mixer_ids.pop(kind, None)
             if self._mixer_play_id == play_id:
@@ -269,43 +287,54 @@ class AudioPlayer:
         mixer = self.mixer
         if mixer is None:
             return False
-        playbacks = getattr(mixer, "_playbacks", None)
-        if isinstance(playbacks, dict):
-            return play_id in playbacks
-        return mixer.active_playback_count() > 0
+        return mixer.is_play_active(play_id)
 
-    def _play_worker(self, file_path: Path) -> None:
+    def _play_worker(self, file_path: Path, cancel=None, on_finished=None, on_started=None, on_error=None) -> None:
+        cancel = self._fallback_cancel if cancel is None else cancel
+        if cancel.is_set():
+            return
         try:
             if sys.platform == "win32" and file_path.suffix.lower() == ".wav":
-                self._play_winsound(file_path)
+                self._play_winsound(file_path, cancel, on_started)
             else:
-                self._play_external(file_path)
-        finally:
-            cb = self._on_finished
-            self._on_finished = None
-            if cb:
+                self._play_external(file_path, cancel, on_started)
+        except (AudioPlayerError, OSError) as exc:
+            if on_error and not cancel.is_set():
+                on_error(str(exc))
+        else:
+            cb = on_finished or self._on_finished
+            if cb and not cancel.is_set():
                 try:
                     cb()
                 except Exception:
                     pass
 
-    def _play_winsound(self, file_path: Path) -> None:
+    def _play_winsound(self, file_path: Path, cancel, on_started=None) -> None:
         import winsound
 
-        with self._lock:
-            self._winsound_active = True
         try:
-            winsound.PlaySound(
-                str(file_path),
-                winsound.SND_FILENAME,
-            )
+            with wave.open(str(file_path)) as wav:
+                duration = wav.getnframes() / wav.getframerate()
+        except (wave.Error, EOFError):
+            self._play_external(file_path, cancel, on_started)
+            return
+        try:
+            with self._lock:
+                if cancel.is_set():
+                    return
+                winsound.PlaySound(str(file_path), winsound.SND_FILENAME | winsound.SND_ASYNC)
+                self._winsound_active = True
+            if on_started:
+                on_started()
+            cancel.wait(duration)
         except Exception as exc:
             raise AudioPlayerError(f"WAV再生に失敗: {exc}") from exc
         finally:
             with self._lock:
-                self._winsound_active = False
+                if self._fallback_cancel is cancel:
+                    self._winsound_active = False
 
-    def _play_external(self, file_path: Path) -> None:
+    def _play_external(self, file_path: Path, cancel, on_started=None) -> None:
         cmd = self._build_play_command(file_path)
         if not cmd:
             raise AudioPlayerError(
@@ -313,20 +342,22 @@ class AudioPlayer:
                 " Windowsでは .wav 推奨、または ffplay を入れてください。"
             )
         try:
-            proc = subprocess.Popen(
-                cmd,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+            with self._lock:
+                if cancel.is_set():
+                    return
+                proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self._process = proc
         except OSError as exc:
             raise AudioPlayerError(f"再生プロセス起動に失敗: {exc}") from exc
 
-        with self._lock:
-            self._process = proc
-        proc.wait()
+        if on_started and proc.poll() is None:
+            on_started()
+        code = proc.wait()
         with self._lock:
             if self._process is proc:
                 self._process = None
+        if code and not cancel.is_set():
+            raise AudioPlayerError(f"端末の試聴プレイヤーが終了しました（終了コード {code}）")
 
     def _build_play_command(self, file_path: Path) -> Optional[list[str]]:
         """利用可能な外部再生コマンドを組み立てる。"""
