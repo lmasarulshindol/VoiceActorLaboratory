@@ -11,7 +11,6 @@ from stream_soundboard.audio_dsp import Dynamics, DynamicsSettings
 from stream_soundboard.audio_mixer import AudioMixer
 from stream_soundboard.config_store import SlotConfig
 from stream_soundboard.sound_library import drop_assignments, matches
-from tests.test_widget_gui import tk_root, widget
 
 
 def test_UX_001_UX_011_combined_filters():

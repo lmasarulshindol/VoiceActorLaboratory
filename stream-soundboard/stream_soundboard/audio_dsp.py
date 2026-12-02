@@ -1,4 +1,5 @@
 """Block DSP and read-and-reset meters. All amplitudes are linear full scale."""
+
 from __future__ import annotations
 
 import math
@@ -20,23 +21,30 @@ class Level:
 
 class Meters:
     def __init__(self):
+        self.latest = dict.fromkeys(("MIC", "BGM", "SE", "MIX"), Level())
         self.levels = dict.fromkeys(("MIC", "BGM", "SE", "MIX"), Level())
 
     def measure(self, name, samples, *, overload=False):
         previous = self.levels[name]
         high = peak(samples)
         rms = float(np.sqrt(np.mean(np.square(samples)))) if samples.size else 0.0
-        self.levels[name] = Level(rms, max(high, previous.peak),
-                                  overload or high > 1.0 or previous.clipped)
+        self.latest[name] = Level(rms, high)
+        self.levels[name] = Level(
+            rms, max(high, previous.peak), overload or high > 1.0 or previous.clipped
+        )
 
     def read(self):
-        result = self.levels.copy()
-        self.levels = {name: Level(level.rms) for name, level in result.items()}
+        result = {
+            name: Level(self.latest[name].rms, max(item.peak, self.latest[name].peak), item.clipped)
+            for name, item in self.levels.items()
+        }
+        self.levels = dict.fromkeys(result, Level())
         return result
 
 
 class Limiter:
     """Stereo-linked peak gain with immediate attack and an 80 ms release."""
+
     def __init__(self, rate):
         self.rate = rate
         self.gain = 1.0
@@ -49,7 +57,6 @@ class Limiter:
         release = math.exp(-len(samples) / (self.rate * 0.08))
         self.gain = min(target, 1.0 - (1.0 - self.gain) * release)
         return np.clip(samples * np.float32(self.gain), -ceiling, ceiling)
-
 
 
 @dataclass(frozen=True)
@@ -84,9 +91,14 @@ class DynamicsSettings:
 
 
 DYNAMICS_RANGES = (
-    ("gate_threshold", -80, 0), ("attack_ms", 1, 200), ("release_ms", 5, 2000),
-    ("comp_threshold", -60, 0), ("ratio", 1, 20),
-    ("duck_threshold", -80, 0), ("duck_db", 0, 48), ("duck_release_ms", 5, 5000),
+    ("gate_threshold", -80, 0),
+    ("attack_ms", 1, 200),
+    ("release_ms", 5, 2000),
+    ("comp_threshold", -60, 0),
+    ("ratio", 1, 20),
+    ("duck_threshold", -80, 0),
+    ("duck_db", 0, 48),
+    ("duck_release_ms", 5, 5000),
 )
 
 
@@ -98,16 +110,16 @@ class Dynamics:
         self.duck_gain = 1.0
 
     def _envelope(self, previous, target, ms, frames):
-        end = target + (previous - target) * math.exp(-frames / (ms * .001 * self.rate))
+        end = target + (previous - target) * math.exp(-frames / (ms * 0.001 * self.rate))
         return end, np.linspace(previous, end, frames, dtype=np.float32).reshape(-1, 1)
 
     def process(self, mic, bgm):
         s = self.settings
         if not (s.gate or s.duck or s.compressor):
             return mic, bgm
-        rms = float(np.sqrt(np.mean(mic * mic))) if mic.size else 0.
+        rms = float(np.sqrt(np.mean(mic * mic))) if mic.size else 0.0
         if s.duck:
-            target = 10 ** (-s.duck_db / 20) if rms > 10 ** (s.duck_threshold / 20) else 1.
+            target = 10 ** (-s.duck_db / 20) if rms > 10 ** (s.duck_threshold / 20) else 1.0
             ms = 8 if target < self.duck_gain else s.duck_release_ms
             self.duck_gain, env = self._envelope(self.duck_gain, target, ms, len(mic))
             bgm = bgm * env
@@ -119,6 +131,6 @@ class Dynamics:
         if s.compressor:
             threshold = 10 ** (s.comp_threshold / 20)
             amplitude = np.max(np.abs(mic), axis=1, keepdims=True)
-            gain = np.maximum(amplitude / threshold, 1.) ** (1. / s.ratio - 1.)
+            gain = np.maximum(amplitude / threshold, 1.0) ** (1.0 / s.ratio - 1.0)
             mic = mic * gain
         return mic, bgm

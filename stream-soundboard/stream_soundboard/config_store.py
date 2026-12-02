@@ -12,6 +12,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path, PureWindowsPath
 from typing import Optional
 
+from stream_soundboard.edit_history import EditHistory
 from stream_soundboard.cues import Cue, new_id
 from stream_soundboard.persistence import atomic_bytes, read_object, write_json
 from stream_soundboard.audio_dsp import DynamicsSettings
@@ -41,6 +42,8 @@ class SlotConfig:
     favorite: bool = False
     shortcut: str = ""
     slot_id: str = field(default_factory=new_id)
+    loop_start: float = 0.0
+    loop_end: float = 1.0
 
     def is_assigned(self) -> bool:
         """音声ファイルが割り当て済みか。"""
@@ -95,6 +98,10 @@ class SoundboardState:
     multi_se: bool = False
     crossfade: bool = False
     fade_seconds: float = 2.0
+    contrast: bool = False
+    compact: bool = False
+    font_scale: float = 1.0
+    window_size: list[int] = field(default_factory=list)
     channels: int = 1
     dynamics: DynamicsSettings = field(default_factory=DynamicsSettings)
     limiter_ceiling: float | None = 1.0
@@ -153,6 +160,7 @@ class ConfigStore:
         self.original = {}
         self.state = SoundboardState()
         self._ensure_listener(self.state.current_listener)
+        self.history = EditHistory(self.state)
 
     def load(self) -> SoundboardState:
         """JSONから読み込み。無い/壊れている場合は初期状態。"""
@@ -170,11 +178,15 @@ class ConfigStore:
             raw = read_object(content)
         except (ValueError, UnicodeError):
             atomic_bytes(self.path.with_suffix(".corrupt"), content)
-            try:
-                content = self.path.with_suffix(".bak").read_bytes()
-                raw = read_object(content)
-                self.notice = "設定破損。バックアップを読み込みました"
-            except (OSError, ValueError):
+            for backup in (self.path.with_suffix(".previous.json"), self.path.with_suffix(".bak")):
+                try:
+                    content = backup.read_bytes()
+                    raw = read_object(content)
+                    self.notice = f"設定破損。バックアップ {backup.name} を読み込みました"
+                    break
+                except (OSError, ValueError):
+                    continue
+            else:
                 self.notice = "設定破損。元データを .corrupt に保管しました"
                 return self.state
         version = raw.get("schema_version", 0)
@@ -188,7 +200,7 @@ class ConfigStore:
         listeners = raw.get("listeners") or list(DEFAULT_LISTENERS)
         if not isinstance(listeners, list) or not listeners:
             listeners = list(DEFAULT_LISTENERS)
-        listeners = [str(x) for x in listeners]
+        listeners = list(dict.fromkeys(str(x) for x in listeners if str(x).strip())) or list(DEFAULT_LISTENERS)
 
         current = str(raw.get("current_listener") or listeners[0])
         if current not in listeners:
@@ -199,14 +211,30 @@ class ConfigStore:
             slots_raw = {}
         slots_by_listener: dict[str, list[SlotConfig]] = {}
         for name in listeners:
-            slots_by_listener[name] = self._parse_slots(slots_raw.get(name))
+            slots = slots_by_listener[name] = self._parse_slots(slots_raw.get(name))
+            seen = set()
+            for slot in slots:
+                if slot.slot_id in seen:
+                    slot.slot_id = new_id()
+                seen.add(slot.slot_id)
+                if slot.loop_end <= slot.loop_start:
+                    slot.loop_start, slot.loop_end = 0., 1.
         types = raw.get("profile_types") or {}
         sheets = raw.get("cue_sheets") or {}
         profile_types = {n: str(types.get(n) or "リスナー") if isinstance(types, dict) else "リスナー" for n in listeners}
         cue_sheets = {}
         for name in listeners:
             entries = sheets.get(name, []) if isinstance(sheets, dict) else []
-            cue_sheets[name] = [Cue.parse(c) for c in entries if isinstance(c, dict) and c.get("slot_id")] if isinstance(entries, list) else []
+            parsed = []
+            seen = set()
+            for item in entries if isinstance(entries, list) else ():
+                if isinstance(item, dict) and item.get("slot_id"):
+                    cue = Cue.parse(item)
+                    if cue.cue_id in seen:
+                        cue.cue_id = new_id()
+                    seen.add(cue.cue_id)
+                    parsed.append(cue)
+            cue_sheets[name] = parsed
 
         always_on_top = bool(raw.get("always_on_top", True))
 
@@ -256,6 +284,10 @@ class ConfigStore:
             profile_types=profile_types, cue_sheets=cue_sheets,
             multi_se=raw.get("multi_se") is True, crossfade=raw.get("crossfade") is True,
             fade_seconds=_bounded(raw.get("fade_seconds"), 0, 15, 2),
+            contrast=raw.get("contrast") is True, compact=raw.get("compact") is True,
+            font_scale=_bounded(raw.get("font_scale"), .85, 1.5, 1),
+            window_size=raw["window_size"] if isinstance(raw.get("window_size"), list)
+                        and len(raw["window_size"]) == 2 and all(type(n) is int and n > 0 for n in raw["window_size"]) else [],
             channels=2 if raw.get("channels") == 2 else 1,
             dynamics=DynamicsSettings.from_dict(raw.get("dynamics")),
             limiter_ceiling=(None if raw.get("limiter_ceiling", 1.0) is None
@@ -270,6 +302,9 @@ class ConfigStore:
             bgm_presets=bgm_presets,
             se_presets=se_presets,
         )
+        self.history = EditHistory(self.state)
+        if version == 0 and not self.read_only:
+            self.save()
         return self.state
 
     def save(self) -> None:
@@ -282,7 +317,8 @@ class ConfigStore:
         self.state.volume = self.state.se_volume
         payload = {
             **self.original,
-            "schema_version": 1,
+            "schema_version": 1, "contrast": self.state.contrast, "compact": self.state.compact,
+            "font_scale": self.state.font_scale, "window_size": self.state.window_size,
             "profile_types": self.state.profile_types,
             "cue_sheets": {name: [asdict(c) for c in cues] for name, cues in self.state.cue_sheets.items()},
             "multi_se": self.state.multi_se, "crossfade": self.state.crossfade,
@@ -318,7 +354,16 @@ class ConfigStore:
                 "se": [asdict(preset) for preset in self.state.se_presets],
             },
         }
+        if self.path.exists():
+            previous = self.path.read_bytes()
+            try:
+                previous_data = read_object(previous)
+            except ValueError:
+                previous_data = {}
+            if previous_data.get("schema_version") == 1 and previous_data != payload:
+                atomic_bytes(self.path.with_suffix(".previous.json"), previous)
         write_json(self.path, payload)
+        self.history.record(self.state)
 
     def cues(self):
         return self.state.cue_sheets.setdefault(self.state.current_listener, [])
@@ -637,6 +682,7 @@ class ConfigStore:
 
     def _ensure_listener(self, name: str) -> None:
         self.state.profile_types.setdefault(name, "リスナー")
+        self.state.cue_sheets.setdefault(name, [])
         slots = self.state.slots_by_listener.get(name)
         if not isinstance(slots, list):
             self.state.slots_by_listener[name] = _empty_slots()
@@ -738,6 +784,8 @@ class ConfigStore:
             favorite=bool(item.get("favorite", False)),
             shortcut=str(item.get("shortcut") or "").lower(),
             slot_id=str(item.get("slot_id") or new_id()),
+            loop_start=_bounded(item.get("loop_start"), 0, .999999, 0),
+            loop_end=_bounded(item.get("loop_end"), .000001, 1, 1),
         )
 
     @staticmethod

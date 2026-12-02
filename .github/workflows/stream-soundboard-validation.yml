@@ -1,0 +1,42 @@
+name: Stream Soundboard Windows validation
+on:
+  pull_request:
+    paths:
+      - 'stream-soundboard/**'
+      - '.github/workflows/stream-soundboard-validation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: stream-soundboard
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - run: python -m pytest --cov=stream_soundboard --cov-report=term-missing -v
+      - run: python -m PyInstaller --noconfirm --clean build_exe.spec
+      - name: Open the packaged main window
+        run: |
+          $env:USERPROFILE = Join-Path $env:RUNNER_TEMP 'soundboard-clean-profile'
+          New-Item -ItemType Directory -Path $env:USERPROFILE -Force | Out-Null
+          $app = Start-Process 'dist/StreamSoundboard/StreamSoundboard.exe' -PassThru
+          try {
+            $deadline = (Get-Date).AddSeconds(45)
+            do {
+              Start-Sleep -Milliseconds 300
+              $app.Refresh()
+              if ($app.HasExited) { throw "Application exited with $($app.ExitCode)" }
+              if ($app.MainWindowTitle -eq 'Stream Soundboard') { break }
+            } while ((Get-Date) -lt $deadline)
+            if ($app.MainWindowTitle -ne 'Stream Soundboard') { throw 'Main window did not open' }
+          } finally {
+            if (!$app.HasExited) { $app.Kill() }
+          }

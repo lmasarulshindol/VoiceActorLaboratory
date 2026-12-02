@@ -7,7 +7,6 @@ from stream_soundboard import __version__, help_content
 from stream_soundboard.audio_dsp import Limiter
 from stream_soundboard.audio_mixer import AudioMixer
 from stream_soundboard.performance import action_for_key
-from tests.test_widget_gui import tk_root, widget
 
 
 def test_FUNC_014_version():

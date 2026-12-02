@@ -149,8 +149,11 @@ class AudioPlayer:
         kind: str = "se",
         gain: float = 1.0,
         require_mixer: bool = False,
+        on_started=None,
+        on_error=None,
         samples=None,
         crossfade: float = 0.0,
+        loop_range=(0.0, 1.0),
     ) -> int | None:
         """音声を再生開始。存在しない/非対応なら例外。
 
@@ -177,6 +180,7 @@ class AudioPlayer:
                 gain=gain,
                 samples=samples,
                 crossfade=crossfade,
+                loop_range=loop_range,
             )
 
         if require_mixer:
@@ -190,7 +194,7 @@ class AudioPlayer:
             self._fallback_kind = kind
         thread = threading.Thread(
             target=self._play_worker,
-            args=(file_path, cancel, on_finished),
+            args=(file_path, cancel, on_finished, on_started, on_error),
             daemon=True,
         )
         thread.start()
@@ -209,6 +213,7 @@ class AudioPlayer:
         gain: float,
         samples=None,
         crossfade: float = 0.0,
+        loop_range=(0.0, 1.0),
     ) -> int | None:
         from stream_soundboard.sample_loader import SampleLoaderError, load_audio
 
@@ -224,7 +229,7 @@ class AudioPlayer:
         if stop_previous and not crossfade:
             self._stop_mixer_kind(play_kind)
         play_id = self.mixer.play(
-            samples, loop=loop, gain=float(gain), kind=play_kind, crossfade=crossfade
+            samples, loop=loop, gain=float(gain), kind=play_kind, crossfade=crossfade, loop_range=loop_range
         )
         with self._lock:
             self._mixer_play_id = play_id
@@ -282,21 +287,21 @@ class AudioPlayer:
         mixer = self.mixer
         if mixer is None:
             return False
-        playbacks = getattr(mixer, "_playbacks", None)
-        if isinstance(playbacks, dict):
-            return play_id in playbacks
-        return mixer.active_playback_count() > 0
+        return mixer.is_play_active(play_id)
 
-    def _play_worker(self, file_path: Path, cancel=None, on_finished=None) -> None:
+    def _play_worker(self, file_path: Path, cancel=None, on_finished=None, on_started=None, on_error=None) -> None:
         cancel = self._fallback_cancel if cancel is None else cancel
         if cancel.is_set():
             return
         try:
             if sys.platform == "win32" and file_path.suffix.lower() == ".wav":
-                self._play_winsound(file_path, cancel)
+                self._play_winsound(file_path, cancel, on_started)
             else:
-                self._play_external(file_path, cancel)
-        finally:
+                self._play_external(file_path, cancel, on_started)
+        except (AudioPlayerError, OSError) as exc:
+            if on_error and not cancel.is_set():
+                on_error(str(exc))
+        else:
             cb = on_finished or self._on_finished
             if cb and not cancel.is_set():
                 try:
@@ -304,14 +309,14 @@ class AudioPlayer:
                 except Exception:
                     pass
 
-    def _play_winsound(self, file_path: Path, cancel) -> None:
+    def _play_winsound(self, file_path: Path, cancel, on_started=None) -> None:
         import winsound
 
         try:
             with wave.open(str(file_path)) as wav:
                 duration = wav.getnframes() / wav.getframerate()
         except (wave.Error, EOFError):
-            self._play_external(file_path, cancel)
+            self._play_external(file_path, cancel, on_started)
             return
         try:
             with self._lock:
@@ -319,6 +324,8 @@ class AudioPlayer:
                     return
                 winsound.PlaySound(str(file_path), winsound.SND_FILENAME | winsound.SND_ASYNC)
                 self._winsound_active = True
+            if on_started:
+                on_started()
             cancel.wait(duration)
         except Exception as exc:
             raise AudioPlayerError(f"WAV再生に失敗: {exc}") from exc
@@ -327,7 +334,7 @@ class AudioPlayer:
                 if self._fallback_cancel is cancel:
                     self._winsound_active = False
 
-    def _play_external(self, file_path: Path, cancel) -> None:
+    def _play_external(self, file_path: Path, cancel, on_started=None) -> None:
         cmd = self._build_play_command(file_path)
         if not cmd:
             raise AudioPlayerError(
@@ -343,10 +350,14 @@ class AudioPlayer:
         except OSError as exc:
             raise AudioPlayerError(f"再生プロセス起動に失敗: {exc}") from exc
 
-        proc.wait()
+        if on_started and proc.poll() is None:
+            on_started()
+        code = proc.wait()
         with self._lock:
             if self._process is proc:
                 self._process = None
+        if code and not cancel.is_set():
+            raise AudioPlayerError(f"端末の試聴プレイヤーが終了しました（終了コード {code}）")
 
     def _build_play_command(self, file_path: Path) -> Optional[list[str]]:
         """利用可能な外部再生コマンドを組み立てる。"""

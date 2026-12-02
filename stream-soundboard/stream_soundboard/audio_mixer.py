@@ -35,6 +35,8 @@ class _Playback:
     fade_samples_total: int = 0
     fade_in_total: int = 0
     fade_in_done: int = 0
+    loop_start: int = 0
+    loop_end: int = 0
 
 
 class AudioMixer:
@@ -69,6 +71,7 @@ class AudioMixer:
         self._send_app = True
         self._limit_mix = Limiter(self.sample_rate)
         self._limit_monitor = Limiter(self.sample_rate)
+        self.channel_notice = ""
         self.buffer_events = 0
         self.last_stream_status = ""
         self._mic_volume = 1.0
@@ -208,22 +211,26 @@ class AudioMixer:
                 "sounddevice がインストールされていません"
             ) from exc
 
-        try:
-            stream = sd.Stream(
-                device=(input_device, output_device),
-                samplerate=self.sample_rate,
-                channels=1 if self.channels == 1 else (1, self.channels),
-                blocksize=self.blocksize,
-                dtype="float32",
-                callback=self._stream_callback,
-            )
-            stream.start()
-        except AudioMixerError:
-            raise
-        except Exception as exc:
-            if stream is not None:
-                self._close_stream(stream)
-            raise AudioMixerError(f"ストリームの開始に失敗しました: {exc}") from exc
+        self.channel_notice = ""
+        requested = self.channels
+        for count in ((2, 1) if requested == 2 else (requested,)):
+            self.channels = count
+            self._monitor_pending = np.zeros((0, count), np.float32)
+            stream = None
+            try:
+                stream = sd.Stream(
+                    device=(input_device, output_device), samplerate=self.sample_rate,
+                    channels=1 if count == 1 else (1, count), blocksize=self.blocksize,
+                    dtype="float32", callback=self._stream_callback,
+                )
+                stream.start()
+                break
+            except Exception as exc:
+                if stream is not None:
+                    self._close_stream(stream)
+                if count != 2:
+                    raise AudioMixerError(f"ストリームの開始に失敗しました: {exc}") from exc
+                self.channel_notice = f"ステレオ接続失敗・モノラル使用: {exc}"
 
         kept_monitor = (
             monitor_device
@@ -289,6 +296,7 @@ class AudioMixer:
         with self._monitor_lock:
             previous = self._monitor_stream
             self._monitor_stream = stream
+        self.monitor_error = None
         if previous is not None:
             self._close_stream(previous)
         self._schedule_monitor_idle_check()
@@ -358,6 +366,7 @@ class AudioMixer:
         candidates = [2, 1] if max_ch >= 2 else [max(1, max_ch)]
         last_error: Exception | None = None
         for channels in candidates:
+            stream = None
             try:
                 stream = sd.OutputStream(
                     device=device,
@@ -370,6 +379,8 @@ class AudioMixer:
                 stream.start()
                 return stream
             except Exception as exc:
+                if stream is not None:
+                    self._close_stream(stream)
                 last_error = exc
         raise AudioMixerError(str(last_error) if last_error else "モニターを開けません")
 
@@ -381,6 +392,7 @@ class AudioMixer:
         gain: float = 1.0,
         kind: str = "se",
         crossfade: float = 0.0,
+        loop_range=(0.0, 1.0),
     ) -> int:
         """float32 の (N,) または (N, C) を再生キューに追加する。
 
@@ -400,6 +412,10 @@ class AudioMixer:
         arr = self._match_channels(arr)
         play_kind = kind if kind in ("bgm", "se") else "se"
         self._ensure_monitor()
+        if self.monitor_error and not self._send_app:
+            raise AudioMixerError(self.monitor_error)
+        start = min(len(arr)-1, max(0, int(loop_range[0]*len(arr))))
+        end = min(len(arr), max(start+1, round(loop_range[1]*len(arr))))
 
         with self._lock:
             fade_in = 0
@@ -412,7 +428,8 @@ class AudioMixer:
                 play_id=play_id,
                 fade_in_total=fade_in,
                 samples=arr.copy() if arr.flags.writeable else arr,
-                position=0,
+                position=start if loop else 0,
+                loop_start=start, loop_end=end,
                 loop=bool(loop),
                 gain=float(gain),
                 kind=play_kind,
@@ -472,6 +489,8 @@ class AudioMixer:
                 if length <= 0:
                     continue
                 pb.position = min(length - 1, int(ratio * length))
+                if pb.loop:
+                    pb.position = min(pb.loop_end-1, max(pb.loop_start, pb.position))
                 pb.fade_samples_left = 0
                 pb.fade_samples_total = 0
                 moved = True
@@ -538,11 +557,12 @@ class AudioMixer:
             remaining = frames
             write_pos = 0
             while remaining > 0:
-                available = pb.samples.shape[0] - pb.position
+                end = pb.loop_end if pb.loop else len(pb.samples)
+                available = end - pb.position
                 if available <= 0:
                     if pb.loop:
-                        pb.position = 0
-                        available = pb.samples.shape[0]
+                        pb.position = pb.loop_start
+                        available = end - pb.position
                     else:
                         finished_ids.append(play_id)
                         break

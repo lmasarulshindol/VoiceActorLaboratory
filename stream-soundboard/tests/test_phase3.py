@@ -7,7 +7,6 @@ import pytest
 from stream_soundboard.audio_mixer import AudioMixer
 from stream_soundboard.config_store import ConfigStore
 from stream_soundboard.cues import Cue, CueRunner
-from tests.test_widget_gui import tk_root, widget
 
 
 def test_UX_008_sample_accurate_crossfade_and_panic():

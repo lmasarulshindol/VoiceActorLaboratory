@@ -1,0 +1,52 @@
+{
+  "backend": "offline NumPy mixer blocks; no PortAudio stream, driver, microphone or operator",
+  "python": "3.12.16",
+  "os": "Linux x86_64",
+  "numpy": "2.5.5",
+  "sample_rate_hz": 48000,
+  "output_channels": 2,
+  "block_frames": 1024,
+  "seed_signal": "1 kHz float32 WAV, 1 second, peak 0.25",
+  "cold_decode_to_ready": {
+    "n": 50,
+    "min_ms": 0.9364,
+    "median_ms": 1.1687,
+    "p95_ms": 1.6618,
+    "max_ms": 3.6486
+  },
+  "warm_cache_to_first_rendered_block": {
+    "n": 50,
+    "min_ms": 0.0695,
+    "median_ms": 0.0745,
+    "p95_ms": 0.1722,
+    "max_ms": 0.399
+  },
+  "stop_to_first_silent_rendered_block": {
+    "n": 50,
+    "min_ms": 0.0612,
+    "median_ms": 0.0641,
+    "p95_ms": 0.1154,
+    "max_ms": 0.1554
+  },
+  "accelerated_audio": {
+    "audio_minutes": 60,
+    "blocks": 168750,
+    "wall_seconds": 28.307,
+    "process_cpu_seconds": 28.28,
+    "block_timing": {
+      "n": 168750,
+      "min_ms": 0.1434,
+      "median_ms": 0.1511,
+      "p95_ms": 0.2243,
+      "max_ms": 10.2678
+    },
+    "blocks_over_21_33ms": 0,
+    "max_output": 0.749266
+  },
+  "software_limiter": {
+    "ceiling": 0.9,
+    "sine_peak": 0.9,
+    "sine_thd_plus_noise_db": -151.61,
+    "lookahead_frames": 0
+  }
+}

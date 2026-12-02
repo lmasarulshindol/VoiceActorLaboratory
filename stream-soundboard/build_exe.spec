@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 """Stream Soundboard の PyInstaller 設定（onedir・依存縮小）。"""
 
-from PyInstaller.utils.hooks import collect_dynamic_libs, collect_data_files
+from PyInstaller.utils.hooks import collect_dynamic_libs
 
 # PortAudio / libsndfile の DLL だけ拾う（numpy の collect_all は肥大化の原因なので使わない）
 binaries = []
@@ -26,7 +26,7 @@ a = Analysis(
     ["main.py"],
     pathex=[],
     binaries=binaries,
-    datas=collect_data_files("tkinterdnd2"),
+    datas=[],  # tkinterdnd2's hook selects the platform and Tcl major version
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
