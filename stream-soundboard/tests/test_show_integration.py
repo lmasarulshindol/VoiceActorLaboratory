@@ -1,7 +1,8 @@
 """Real Tk, file decoder, cache, player and mixer. Only physical audio devices are replaced."""
 
+import sys
 import time
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pytest
@@ -24,7 +25,6 @@ def pump(root, until, timeout=5):
 
 
 def make_show(root, folder, monkeypatch):
-    import sys
     from stream_soundboard import widget_gui as gui
 
     store = ConfigStore(folder / "config.json")
@@ -192,10 +192,6 @@ def test_UX_006_all_edit_entry_points_stay_locked(tk_root, tmp_path, monkeypatch
 
 
 def test_FUNC_012_stereo_rejected_same_device_mono_reconnect():
-    import sys
-    from unittest.mock import patch
-    from stream_soundboard.audio_mixer import AudioMixer
-
     hardware = MagicMock()
     stream = MagicMock()
     hardware.Stream.side_effect = [RuntimeError("unsupported stereo"), stream]

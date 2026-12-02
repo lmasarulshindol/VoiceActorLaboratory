@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import gc
 import os
 import sys
 import tkinter as tk
 from concurrent.futures import Future
 from pathlib import Path
+from tkinter import font
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -24,19 +24,27 @@ def _fake_devices():
     return [mic], [out], mic, out
 
 
-@pytest.fixture
-def tk_root():
+@pytest.fixture(scope="session")
+def tk_session():
     if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
         pytest.skip("Tkの画面テストにはDISPLAYが必要です")
-    # Release widgets and Tcl interpreters from earlier tests on the Tk thread.
-    gc.collect()
-    root = tk.Tk()
-    root.withdraw()
-    yield root
-    try:
-        root.destroy()
-    except tk.TclError:
-        pass
+    interpreter = tk.Tk()
+    interpreter.withdraw()
+    yield interpreter
+    interpreter.destroy()
+
+
+@pytest.fixture
+def tk_root(tk_session):
+    # Like the application, use one Tcl interpreter. Isolate windows and fonts per case.
+    default_font = font.nametofont("TkDefaultFont", root=tk_session)
+    original_size = default_font.cget("size")
+    window = tk.Toplevel(tk_session)
+    window.withdraw()
+    yield window
+    if window.winfo_exists():
+        window.destroy()
+    default_font.configure(size=original_size)
 
 
 @pytest.fixture

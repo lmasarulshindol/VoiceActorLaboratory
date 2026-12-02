@@ -1,7 +1,7 @@
 import json
 import socket
-import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 import numpy as np
@@ -127,31 +127,23 @@ def test_FUNC_008_opt_in_loopback_cli_validation_and_session_cleanup(tmp_path):
         send_action(path, "next")
     srv = ControlServer(path)
     seen = []
-    errors = []
-
-    def send():
-        try:
-            send_action(path, "slot:40")
-        except Exception as exc:
-            errors.append(exc)
-
-    t = threading.Thread(target=send)
-    t.start()
-    for _ in range(150):
-        srv.poll(seen.append)
-        if seen:
-            break
-        time.sleep(0.005)
-    t.join(2)
     try:
-        assert not errors and seen == ["slot:40"]
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            accepted = executor.submit(send_action, path, "slot:40")
+            for _ in range(150):
+                srv.poll(seen.append)
+                if seen:
+                    break
+                time.sleep(0.005)
+            accepted.result(timeout=2)
+        assert seen == ["slot:40"]
         with pytest.raises(ValueError):
             send_action(path, "slot:41")
         endpoint = json.loads(path.read_text(encoding="utf-8"))
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
             for token, instant in (("wrong", time.time()), (endpoint["token"], 0)):
                 client.sendto(
-                    json.dumps(dict(id="id", token=token, time=instant, action="mute")).encode(),
+                    json.dumps({"id": "id", "token": token, "time": instant, "action": "mute"}).encode(),
                     ("127.0.0.1", endpoint["port"]),
                 )
         srv.poll(seen.append)
