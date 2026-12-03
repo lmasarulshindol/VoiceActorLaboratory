@@ -10,7 +10,7 @@ Set-Location $PSScriptRoot
 if (-not $Makensis) {
     $cmd = Get-Command makensis.exe -ErrorAction SilentlyContinue
     if ($cmd) { $Makensis = $cmd.Source }
-    else { $Makensis = Join-Path [Environment]::GetFolderPath('ProgramFilesX86') 'NSIS\makensis.exe' }
+    else { $Makensis = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'NSIS\makensis.exe' }
 }
 if (-not (Test-Path -LiteralPath $Makensis -PathType Leaf)) { throw 'Install NSIS 3.x or pass -Makensis.' }
 if (-not $SkipAppBuild) {
@@ -49,7 +49,7 @@ try {
     Remove-Item -LiteralPath $output -Force -ErrorAction SilentlyContinue
     Push-Location (Join-Path $PSScriptRoot 'installer')
     try {
-        & $Makensis "/DAPP_DIR=$app" "/DOUTPUT_FILE=$output" @extra 'StreamSoundboard.nsi'
+        & $Makensis "/INPUTCHARSET" "UTF8" "/DAPP_DIR=$app" "/DOUTPUT_FILE=$output" @extra 'StreamSoundboard.nsi'
         if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $output)) { throw 'NSIS compilation failed.' }
     } finally { Pop-Location }
     $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $output).Hash.ToLowerInvariant()
