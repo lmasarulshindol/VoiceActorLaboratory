@@ -1,0 +1,11 @@
+StreamSoundboard Setup (preview)
+
+StreamSoundboard is distributed under the MIT License (see repository LICENSE).
+VB-CABLE is a separate product provided by VB-Audio.
+VB-CABLE is Donationware; all participations are welcome.
+Official website / donation: https://vb-audio.com/Cable/
+Distribution terms: https://vb-audio.com/Services/licensing.htm
+The optional bundle contains the unmodified standard VB-CABLE package only.
+VB-CABLE A+B and C+D are not bundled.
+Professional deployments may require separate VB-Audio licenses.
+The StreamSoundboard uninstaller does not remove VB-CABLE.

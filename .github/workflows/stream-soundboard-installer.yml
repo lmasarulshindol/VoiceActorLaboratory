@@ -1,0 +1,72 @@
+name: Stream Soundboard installer preview
+on:
+  push:
+    branches: ['feature/stream-soundboard-nsis-installer']
+    paths:
+      - 'stream-soundboard/**'
+      - '.github/workflows/stream-soundboard-installer.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: stream-soundboard
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - run: python -m pytest -q
+      - name: Install NSIS
+        run: |
+          choco install nsis -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw 'NSIS installation failed.' }
+      - name: Build installer
+        run: ./build_installer.ps1
+      - name: Silent install / launch / uninstall smoke test
+        run: |
+          $setup = Get-Item 'dist/installer/StreamSoundboard_Setup_2.0.0_x64_preview.exe'
+          $root = Join-Path $env:ProgramFiles 'StreamSoundboard'
+          if (Test-Path $root) { throw 'Runner not clean.' }
+          $env:USERPROFILE = Join-Path $env:RUNNER_TEMP 'ssb-installer-profile'
+          New-Item -ItemType Directory -Path $env:USERPROFILE -Force | Out-Null
+          $p = Start-Process $setup.FullName -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Setup exit: $($p.ExitCode)" }
+          if (!(Test-Path "$root/StreamSoundboard.exe")) { throw 'Installed EXE missing.' }
+          $reg = Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\StreamSoundboard'
+          if ($reg.DisplayName -ne 'StreamSoundboard') { throw 'Uninstall registration missing.' }
+          $app = Start-Process "$root/StreamSoundboard.exe" -PassThru
+          try {
+            $deadline = (Get-Date).AddSeconds(45)
+            do {
+              Start-Sleep -Milliseconds 300
+              $app.Refresh()
+              if ($app.HasExited) { throw "Application exited: $($app.ExitCode)" }
+              if ($app.MainWindowTitle -eq 'Stream Soundboard') { break }
+            } while ((Get-Date) -lt $deadline)
+            if ($app.MainWindowTitle -ne 'Stream Soundboard') { throw 'Main window did not open.' }
+          } finally {
+            if (!$app.HasExited) { $app.Kill(); $app.WaitForExit() }
+          }
+          $cfg = Join-Path $env:USERPROFILE '.stream_soundboard'
+          New-Item -ItemType Directory -Path $cfg -Force | Out-Null
+          Set-Content -LiteralPath "$cfg/installer-preserve.txt" -Value 'preserve'
+          $p = Start-Process $setup.FullName -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw 'Reinstall failed.' }
+          $p = Start-Process "$root/Uninstall.exe" -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw 'Uninstall failed.' }
+          $deadline = (Get-Date).AddSeconds(30)
+          while ((Test-Path "$root/StreamSoundboard.exe") -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }
+          if (Test-Path "$root/StreamSoundboard.exe") { throw 'Executable was not removed.' }
+          if (!(Test-Path "$cfg/installer-preserve.txt")) { throw 'User data removed.' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: StreamSoundboard-installer-preview
+          path: stream-soundboard/dist/installer/*
+          if-no-files-found: error
