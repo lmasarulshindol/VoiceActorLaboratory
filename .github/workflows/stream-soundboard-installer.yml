@@ -28,7 +28,10 @@ jobs:
           choco install nsis -y --no-progress
           if ($LASTEXITCODE -ne 0) { throw 'NSIS installation failed.' }
       - name: Build installer
-        run: ./build_installer.ps1
+        run: |
+          python -m PyInstaller --noconfirm --clean build_exe.spec
+          if ($LASTEXITCODE -ne 0) { throw 'PyInstaller failed.' }
+          ./build_installer.ps1 -SkipAppBuild
       - name: Silent install / launch / uninstall smoke test
         run: |
           $setup = Get-Item 'dist/installer/StreamSoundboard_Setup_2.0.0_x64_preview.exe'
