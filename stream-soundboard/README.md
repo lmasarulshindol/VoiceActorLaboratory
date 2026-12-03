@@ -67,3 +67,8 @@ py -3 tools/measure_audio.py --minutes 60 --repeats 50
 配布物は `dist/StreamSoundboard/` フォルダー一式です。フォルダー内の `StreamSoundboard.exe` を起動してください。ミックスを無効にした準備時の外部プレイヤー試聴は端末の既定出力を使い、ミキサー経由のDSP・波形同期・多重再生には対応しません。事前読込のメモリ枠は128 MiBで、収まらない音源は再読込されます。大きな音源の再生には一時ディスク領域が必要です。
 
 [改善要求・受入基準と検証記録](docs/improvement-plan.md) ・ [変更履歴](CHANGELOG.md)
+
+## NSISインストーラー試作版
+
+Windows x64用のセットアップを作成できます。正式リリース前の試作です。
+詳細: [ビルド手順・制約・試験計画](docs/installer-preview.md)
