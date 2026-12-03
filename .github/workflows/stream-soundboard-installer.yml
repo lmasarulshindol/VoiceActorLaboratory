@@ -1,7 +1,7 @@
 name: Stream Soundboard installer preview
 on:
   push:
-    branches: ['feature/stream-soundboard-nsis-installer']
+    branches: ['main', 'feature/stream-soundboard-nsis-installer']
     paths:
       - 'stream-soundboard/**'
       - '.github/workflows/stream-soundboard-installer.yml'
