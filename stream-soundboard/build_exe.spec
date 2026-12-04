@@ -32,6 +32,8 @@ a = Analysis(
     hooksconfig={},
     runtime_hooks=[],
     excludes=[
+        "stream_soundboard.debug_board",
+        "stream_soundboard.debug_license",
         "pytest",
         "pytest_cov",
         "numba",

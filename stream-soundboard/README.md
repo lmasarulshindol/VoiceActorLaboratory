@@ -72,3 +72,8 @@ py -3 tools/measure_audio.py --minutes 60 --repeats 50
 
 Windows x64用のセットアップを作成できます。正式リリース前の試作です。
 詳細: [ビルド手順・制約・試験計画](docs/installer-preview.md)
+
+
+## 開発者向けライセンスデバッグ
+
+[ライセンスデバッグ手順](docs/license-debug.md)（開発専用、製品版には含めません）。
