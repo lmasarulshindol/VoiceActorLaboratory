@@ -542,10 +542,12 @@ class StreamSoundboardWidget:
             spin.bind("<FocusOut>", lambda e, fn=handler: self._on_volume_entry(e, fn))
 
         voice = self._voice_frame = tk.Frame(self._live_controls, bg=BG)
-        voice.pack(fill="x", pady=(8, 0))
+        voice.pack(fill="x", pady=(4, 0))
+        voice_top = tk.Frame(voice, bg=BG)
+        voice_top.pack(fill="x")
         tk.Checkbutton(
-            voice,
-            text="ボイスチェンジ（マイクだけ）",
+            voice_top,
+            text="ボイスチェンジ",
             variable=self._voice_var,
             command=self._toggle_voice,
             fg=FG,
@@ -554,12 +556,10 @@ class StreamSoundboardWidget:
             activebackground=BG,
             activeforeground="#e8ecf2",
             font=("Segoe UI", 8),
-        ).pack(anchor="w")
-        voice_row = tk.Frame(voice, bg=BG)
-        voice_row.pack(fill="x", pady=(2, 0))
+        ).pack(side="left", padx=(0, 4))
         for key, label, _semi, _formant, _mode, _enabled in VOICE_PRESETS:
             btn = tk.Button(
-                voice_row,
+                voice_top,
                 text=label,
                 font=("Segoe UI", 8),
                 bg="#2a3140",
@@ -569,98 +569,60 @@ class StreamSoundboardWidget:
                 relief="flat",
                 bd=0,
                 padx=4,
-                pady=3,
+                pady=2,
                 cursor="hand2",
                 command=lambda k=key: self._apply_voice_preset(k),
             )
             btn.pack(side="left", fill="x", expand=True, padx=(0 if key == "off" else 3, 0))
             self._voice_buttons.append(btn)
-        semi_row = tk.Frame(voice, bg=BG)
-        semi_row.pack(fill="x", pady=(2, 0))
-        tk.Label(
-            semi_row, text="音程", fg=FG_DIM, bg=BG, font=("Segoe UI", 8), width=6
-        ).pack(side="left")
-        tk.Scale(
-            semi_row,
-            from_=-12,
-            to=12,
-            resolution=1,
-            orient="horizontal",
-            variable=self._voice_semi_var,
-            command=self._on_voice_semitones,
-            bg=BG,
-            fg=FG,
-            highlightthickness=0,
-            troughcolor=BTN_BG,
-            showvalue=False,
-        ).pack(side="left", fill="x", expand=True, padx=(4, 0))
-        semi_spin = tk.Spinbox(
-            semi_row,
-            from_=-12,
-            to=12,
-            increment=1,
-            textvariable=self._voice_semi_var,
-            width=5,
-            command=self._on_voice_semitones,
-            bg=BTN_BG,
-            fg="#e8ecf2",
-            buttonbackground=BTN_BG,
-            insertbackground="#e8ecf2",
-            relief="flat",
-            justify="right",
-            font=("Segoe UI", 9),
-        )
-        semi_spin.pack(side="left", padx=(6, 0))
-        semi_spin.bind("<Return>", lambda e: self._on_voice_semitones())
-        semi_spin.bind("<FocusOut>", lambda e: self._on_voice_semitones())
-        tk.Label(
-            semi_row, text="半音", fg=FG_DIM, bg=BG, font=("Segoe UI", 8)
-        ).pack(side="left", padx=(4, 0))
-        formant_row = tk.Frame(voice, bg=BG)
-        formant_row.pack(fill="x", pady=(2, 0))
-        tk.Label(
-            formant_row, text="声質", fg=FG_DIM, bg=BG, font=("Segoe UI", 8), width=6
-        ).pack(side="left")
-        tk.Scale(
-            formant_row,
-            from_=-12,
-            to=12,
-            resolution=1,
-            orient="horizontal",
-            variable=self._voice_formant_var,
-            command=self._on_voice_formant,
-            bg=BG,
-            fg=FG,
-            highlightthickness=0,
-            troughcolor=BTN_BG,
-            showvalue=False,
-        ).pack(side="left", fill="x", expand=True, padx=(4, 0))
-        formant_spin = tk.Spinbox(
-            formant_row,
-            from_=-12,
-            to=12,
-            increment=1,
-            textvariable=self._voice_formant_var,
-            width=5,
-            command=self._on_voice_formant,
-            bg=BTN_BG,
-            fg="#e8ecf2",
-            buttonbackground=BTN_BG,
-            insertbackground="#e8ecf2",
-            relief="flat",
-            justify="right",
-            font=("Segoe UI", 9),
-        )
-        formant_spin.pack(side="left", padx=(6, 0))
-        formant_spin.bind("<Return>", lambda e: self._on_voice_formant())
-        formant_spin.bind("<FocusOut>", lambda e: self._on_voice_formant())
-        tk.Label(
-            formant_row,
-            text="太く← →細く",
-            fg=FG_DIM,
-            bg=BG,
-            font=("Segoe UI", 8),
-        ).pack(side="left", padx=(4, 0))
+        voice_sliders = tk.Frame(voice, bg=BG)
+        voice_sliders.pack(fill="x", pady=(2, 0))
+        voice_sliders.columnconfigure((0, 1), weight=1, uniform="voice")
+        for column, (label, var, handler, unit) in enumerate(
+            (
+                ("音程", self._voice_semi_var, self._on_voice_semitones, "半音"),
+                ("声質", self._voice_formant_var, self._on_voice_formant, "太↔細"),
+            )
+        ):
+            cell = tk.Frame(voice_sliders, bg=BG)
+            cell.grid(row=0, column=column, sticky="ew", padx=(0 if column == 0 else 8, 0))
+            tk.Label(cell, text=label, fg=FG_DIM, bg=BG, font=("Segoe UI", 8)).pack(side="left")
+            tk.Scale(
+                cell,
+                from_=-12,
+                to=12,
+                resolution=1,
+                orient="horizontal",
+                variable=var,
+                command=handler,
+                bg=BG,
+                fg=FG,
+                highlightthickness=0,
+                troughcolor=BTN_BG,
+                showvalue=False,
+            ).pack(side="left", fill="x", expand=True, padx=(4, 0))
+            spin = tk.Spinbox(
+                cell,
+                from_=-12,
+                to=12,
+                increment=1,
+                textvariable=var,
+                width=3,
+                command=handler,
+                bg=BTN_BG,
+                fg="#e8ecf2",
+                buttonbackground=BTN_BG,
+                insertbackground="#e8ecf2",
+                relief="flat",
+                justify="right",
+                font=("Segoe UI", 9),
+            )
+            spin.pack(side="left", padx=(4, 0))
+            spin.bind("<Return>", lambda e, fn=handler: fn())
+            spin.bind("<FocusOut>", lambda e, fn=handler: fn())
+            tk.Label(cell, text=unit, fg=FG_DIM, bg=BG, font=("Segoe UI", 8)).pack(
+                side="left", padx=(2, 0)
+            )
         self._refresh_voice_buttons()
 
         preset_start = len(self._live_controls.pack_slaves())
@@ -719,7 +681,7 @@ class StreamSoundboardWidget:
         self._preset_rows = [(w, {k:v for k,v in w.pack_info().items() if k != "in"})
                              for w in self._live_controls.pack_slaves()[preset_start:]]
         transport = self._transport_frame = tk.Frame(self._live_controls, bg=BG)
-        transport.pack(fill="x", pady=(8, 0))
+        transport.pack(fill="x", pady=(4, 0))
         for kind, title, repeat_cmd in (
             ("bgm", "BGM", self._toggle_bgm_repeat),
             ("se", "SE", self._toggle_se_repeat),

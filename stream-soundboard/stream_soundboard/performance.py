@@ -237,7 +237,7 @@ class PerformancePanel:
         if editing:
             b._profile_header.pack(before=b._live_controls, fill="x", padx=10, pady=3)
             b._settings_toggle.pack(before=b._live_controls, fill="x", padx=10, pady=(0, 2))
-            b._voice_frame.pack(after=b._volume_rows[0].master, fill="x", pady=(8, 0))
+            b._voice_frame.pack(after=b._volume_rows[0].master, fill="x", pady=(4, 0))
         else:
             b._profile_header.pack_forget()
             b._settings_toggle.pack_forget()
