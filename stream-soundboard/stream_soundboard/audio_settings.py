@@ -33,8 +33,17 @@ def show_audio_settings(board):
         ttk.Label(form, text=label).grid(row=row, column=0, sticky="w")
         values[name] = tk.StringVar(value=str(settings[name]))
         ttk.Spinbox(form, from_=low, to=high, textvariable=values[name], width=9).grid(row=row, column=1)
+    sizes = (128, 256, 512, 1024, 2048)
+    labels = {f"{n} samples（約 {1000*n/48000:.1f} ms）": n for n in sizes}
+    buffer = tk.StringVar(master=win, value=next(
+        text for text, n in labels.items() if n == board.store.state.blocksize))
+    ttk.Label(form, text="音声バッファ").grid(row=12, column=0, sticky="w")
+    ttk.Combobox(form, textvariable=buffer, values=list(labels), state="readonly",
+                 width=26).grid(row=12, column=1, columnspan=2, sticky="ew")
+    ttk.Label(form, text="48 kHzでの処理単位。実際の遅延は機器に依存。\n変更時は再接続し、再生を停止します。既定1024。").grid(
+        row=13, column=0, columnspan=3, sticky="w")
     error = ttk.Label(form)
-    error.grid(row=12, column=0, columnspan=3)
+    error.grid(row=14, column=0, columnspan=3)
     def apply():
         try:
             for name, low, high in DYNAMICS_RANGES:
@@ -45,14 +54,16 @@ def show_audio_settings(board):
             return
         if board.performance.mode == "準備":
             state = board.store.state
-            changed = state.channels != channels.get()
+            blocksize = labels[buffer.get()]
+            changed = state.channels != channels.get() or state.blocksize != blocksize
             state.dynamics = DynamicsSettings.from_dict({k: v.get() for k, v in values.items()})
             board.mixer.dynamics.settings = state.dynamics
             state.channels = channels.get()
+            state.blocksize = blocksize
             board.store.save()
             if changed and board.mixer.is_running():
                 board.performance.reconnect()
         win.destroy()
-    ttk.Button(form, text="適用", command=apply).grid(row=13, column=2)
-    ttk.Button(form, text="閉じる", command=win.destroy).grid(row=13, column=1)
+    ttk.Button(form, text="適用", command=apply).grid(row=15, column=2)
+    ttk.Button(form, text="閉じる", command=win.destroy).grid(row=15, column=1)
 

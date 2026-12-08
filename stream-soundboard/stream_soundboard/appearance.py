@@ -75,6 +75,10 @@ class Appearance:
             ("文字 150%", 1.5),
         ):
             menu.add_radiobutton(label=label, variable=self.scale, value=value, command=self.update)
+        menu.add_separator()
+        for name in ("一覧", "パッド", "キュー"):
+            menu.add_radiobutton(label=f"本番表示：{name}", variable=board.live_list.view,
+                                 value=name, command=board.live_list.change_view)
         board._menubar.add_cascade(label="表示", menu=menu)
         for meter in board.performance.meter_labels.values():
             Tooltip(meter, "現在のRMS / 直近のピーク（dBFS）。CLIPは上限超過入力")

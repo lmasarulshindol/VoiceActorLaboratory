@@ -65,3 +65,55 @@ def test_performance_view_switch_and_pad_source_index(widget, tmp_path, monkeypa
     live.play_pad(0)
     assert seen == [30]
     assert b._section_frame.winfo_manager() == "pack"
+
+
+
+def test_view_and_buffer_settings_roundtrip_and_invalid_defaults(tmp_path):
+    import json
+    from stream_soundboard.config_store import ConfigStore
+    path = tmp_path / "config.json"
+    store = ConfigStore(path)
+    store.load()
+    store.state.live_view = "パッド"
+    store.state.blocksize = 256
+    store.save()
+    reopened = ConfigStore(path)
+    reopened.load()
+    assert reopened.state.live_view == "パッド"
+    assert reopened.state.blocksize == 256
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload.update(live_view=["invalid"], blocksize=129)
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    reopened.load()
+    assert reopened.state.live_view == "一覧"
+    assert reopened.state.blocksize == 1024
+
+
+def test_blocksize_change_reaches_stream_and_rejects_live_change():
+    import sys
+    import pytest
+    from unittest.mock import MagicMock, patch
+    from stream_soundboard.audio_mixer import AudioMixerError
+    mixer = AudioMixer()
+    hardware = MagicMock()
+    with patch.dict(sys.modules, {"sounddevice": hardware}):
+        mixer.configure_blocksize(256)
+        mixer.start(1, 2)
+        assert hardware.Stream.call_args.kwargs["blocksize"] == 256
+        with pytest.raises(AudioMixerError):
+            mixer.configure_blocksize(512)
+        mixer.stop()
+    with pytest.raises(ValueError):
+        mixer.configure_blocksize(129)
+    assert mixer.blocksize == 256
+
+
+def test_view_preference_saved_without_switching_performance_mode(widget):
+    from stream_soundboard.config_store import ConfigStore
+    widget.live_list.view.set("キュー")
+    widget.live_list.change_view()
+    assert widget.performance.mode == "準備"
+    assert widget._section_frame.winfo_manager() == "pack"
+    reopened = ConfigStore(widget.store.path)
+    reopened.load()
+    assert reopened.state.live_view == "キュー"

@@ -101,6 +101,8 @@ class SoundboardState:
     contrast: bool = False
     compact: bool = False
     font_scale: float = 1.0
+    live_view: str = "一覧"
+    blocksize: int = 1024
     window_size: list[int] = field(default_factory=list)
     channels: int = 1
     dynamics: DynamicsSettings = field(default_factory=DynamicsSettings)
@@ -286,6 +288,9 @@ class ConfigStore:
             fade_seconds=_bounded(raw.get("fade_seconds"), 0, 15, 2),
             contrast=raw.get("contrast") is True, compact=raw.get("compact") is True,
             font_scale=_bounded(raw.get("font_scale"), .85, 1.5, 1),
+            live_view=raw["live_view"] if raw.get("live_view") in ("一覧", "パッド", "キュー") else "一覧",
+            blocksize=raw["blocksize"] if type(raw.get("blocksize")) is int
+                      and raw["blocksize"] in (128, 256, 512, 1024, 2048) else 1024,
             window_size=raw["window_size"] if isinstance(raw.get("window_size"), list)
                         and len(raw["window_size"]) == 2 and all(type(n) is int and n > 0 for n in raw["window_size"]) else [],
             channels=2 if raw.get("channels") == 2 else 1,
@@ -319,6 +324,7 @@ class ConfigStore:
             **self.original,
             "schema_version": 1, "contrast": self.state.contrast, "compact": self.state.compact,
             "font_scale": self.state.font_scale, "window_size": self.state.window_size,
+            "live_view": self.state.live_view, "blocksize": self.state.blocksize,
             "profile_types": self.state.profile_types,
             "cue_sheets": {name: [asdict(c) for c in cues] for name, cues in self.state.cue_sheets.items()},
             "multi_se": self.state.multi_se, "crossfade": self.state.crossfade,

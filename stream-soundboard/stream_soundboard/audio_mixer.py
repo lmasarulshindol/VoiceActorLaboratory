@@ -155,6 +155,17 @@ class AudioMixer:
             enabled=enabled, semitones=semitones, mode=mode, formant=formant
         )
 
+    def configure_blocksize(self, blocksize: int) -> None:
+        """Change the callback block size only when the stream is stopped."""
+        if type(blocksize) is not int or blocksize not in (128, 256, 512, 1024, 2048):
+            raise ValueError("対応するバッファサイズを選択してください")
+        with self._lock:
+            if self._running:
+                raise AudioMixerError("音声ストリーム停止中のみ変更できます")
+            with self._monitor_lock:
+                self.blocksize = blocksize
+                self._monitor_buffer = self._new_monitor_buffer()
+
     def configure_channels(self, requested, output_capacity):
         self.stop()
         self.channels = 2 if requested == 2 and output_capacity >= 2 else 1

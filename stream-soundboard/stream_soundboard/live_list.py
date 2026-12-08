@@ -8,15 +8,10 @@ class LiveSlots:
     def __init__(self, board, parent):
         self.board = board
         self.frame = ttk.Frame(parent)
-        self.view = tk.StringVar(master=self.frame, value="一覧")
+        self.view = tk.StringVar(master=self.frame, value=board.store.state.live_view)
         self.indices = []
         self.page = 0
         self.page_size = 8
-        toolbar = ttk.Frame(self.frame)
-        toolbar.pack(fill="x")
-        for name in ("一覧", "パッド", "キュー"):
-            ttk.Radiobutton(toolbar, text=name, variable=self.view, value=name,
-                            command=self.change_view).pack(side="left", padx=3)
         self.list_frame = ttk.Frame(self.frame)
         self.list_frame.pack(fill="both", expand=True)
         self.list = ttk.Treeview(
@@ -70,13 +65,21 @@ class LiveSlots:
         scroll.pack(side="right", fill="y")
         self.pad_indices = []
         self.last_cue = None
+        self._show_panel()
 
-    def change_view(self):
+    def _show_panel(self):
         for panel in (self.list_frame, self.pad_frame, self.cue_frame):
             panel.pack_forget()
         panel = {"一覧": self.list_frame, "パッド": self.pad_frame,
                  "キュー": self.cue_frame}[self.view.get()]
         panel.pack(fill="both", expand=True)
+
+    def change_view(self):
+        self._show_panel()
+        state = self.board.store.state
+        if state.live_view != self.view.get():
+            state.live_view = self.view.get()
+            self.board.store.save()
         self.refresh(self.indices)
 
     def turn_page(self, step):
@@ -84,7 +87,7 @@ class LiveSlots:
         self.refresh(self.indices)
 
     def play_pad(self, position):
-        if self.board.performance.mode != "準備" and position < len(self.pad_indices):
+        if self.board.performance.mode != "準備" and 0 <= position < len(self.pad_indices):
             self.board._play_slot(self.pad_indices[position])
 
     def refresh_cues(self):

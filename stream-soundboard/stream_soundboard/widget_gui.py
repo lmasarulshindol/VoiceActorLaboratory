@@ -1206,6 +1206,7 @@ class StreamSoundboardWidget:
             self._apply_voice_to_mixer()
             capacity = next(d.max_output_channels for d in self._output_devices if d.index == out_idx)
             actual = self.mixer.configure_channels(self.store.state.channels, capacity)
+            self.mixer.configure_blocksize(self.store.state.blocksize)
             self.mixer.start(in_idx, out_idx, monitor_device=mon_idx)
             self.player.channels = self.mixer.channels
             self.performance.fault = ""
