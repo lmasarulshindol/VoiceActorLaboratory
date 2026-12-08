@@ -22,7 +22,21 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install -r requirements.txt
       - run: python -m pytest --cov=stream_soundboard --cov-report=term-missing -v -ra
+      - name: Phase 5 offline audio timing and soak
+        run: python tools/measure_phase5.py --minutes 60 --seconds 3 --output phase5-audio.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phase5-audio-measurements
+          path: stream-soundboard/phase5-audio.json
+          if-no-files-found: ignore
       - run: python -m PyInstaller --noconfirm --clean build_exe.spec
+      - name: Measure packaged distribution size
+        run: |
+          $files = Get-ChildItem dist/StreamSoundboard -File -Recurse
+          $bytes = ($files | Measure-Object -Property Length -Sum).Sum
+          Write-Output "Packaged files: $($files.Count)"
+          Write-Output "Packaged bytes: $bytes"
       - name: Open the packaged main window
         run: |
           $env:USERPROFILE = Join-Path $env:RUNNER_TEMP 'soundboard-clean-profile'

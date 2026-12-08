@@ -28,6 +28,7 @@ from stream_soundboard.audio_devices import (
     reset_portaudio,
 )
 from stream_soundboard.appearance import Appearance
+from stream_soundboard.mixer_view import MixerView
 from stream_soundboard.live_list import LiveSlots
 from stream_soundboard.edit_actions import EditActions
 from stream_soundboard.waveform import WaveformView
@@ -170,11 +171,13 @@ class StreamSoundboardWidget:
         self.show = ShowControls(self)
         self.wave = WaveformView(self, self.performance.frame)
         self.editing = EditActions(self)
+        self.mixer_view = MixerView(self)
         self.appearance = Appearance(self)
         self.performance.install_keys()
         self.library.bind_drop()
         self._menubar.add_command(label="音声処理", command=lambda: show_audio_settings(self))
         self.mixer.dynamics.settings = self.store.state.dynamics
+        self.mixer.mic_effects.settings = self.store.state.mic_effects
         self._refresh_listener_combo()
         self._refresh_buttons()
         self._apply_always_on_top()
@@ -1237,6 +1240,7 @@ class StreamSoundboardWidget:
             self._apply_voice_to_mixer()
             capacity = next(d.max_output_channels for d in self._output_devices if d.index == out_idx)
             actual = self.mixer.configure_channels(self.store.state.channels, capacity)
+            self.mixer.configure_blocksize(self.store.state.blocksize)
             self.mixer.start(in_idx, out_idx, monitor_device=mon_idx)
             self.performance.apply_send_route()
             self.player.channels = self.mixer.channels
@@ -2528,6 +2532,7 @@ class StreamSoundboardWidget:
         try:
             self._drain_preview_events()
             self.performance.tick()
+            self.mixer_view.refresh()
             self.library.poll()
             self.show.tick()
             self.wave.tick()
@@ -2718,6 +2723,7 @@ class StreamSoundboardWidget:
         self._status_var.set(text[:500])
 
     def _on_close(self) -> None:
+        self.mixer_view.close()
         self.performance.cancel()
         self._cancel_volume_fade()
         for kind in ("bgm", "se"):

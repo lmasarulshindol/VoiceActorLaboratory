@@ -14,6 +14,8 @@ import numpy as np
 
 from stream_soundboard.audio_dsp import Dynamics, Limiter, Meters, peak
 from stream_soundboard.voice_changer import VoiceChanger
+from stream_soundboard.monitor_buffer import MonitorBuffer
+from stream_soundboard.mic_effects import MicEffects
 
 
 class AudioMixerError(Exception):
@@ -81,6 +83,7 @@ class AudioMixer:
         self._se_volume = 1.0
         self._mic_muted = False
         self._voice = VoiceChanger(sample_rate=self.sample_rate)
+        self.mic_effects = MicEffects(self.sample_rate)
 
         self._lock = threading.RLock()
         self._playbacks: dict[int, _Playback] = {}
@@ -92,15 +95,20 @@ class AudioMixer:
         self._monitor_generation = 0
         self._monitor_timer: threading.Timer | None = None
         self._monitor_lock = threading.Lock()
-        self._monitor_pending = np.zeros((0, self.channels), dtype=np.float32)
+        self._monitor_buffer = self._new_monitor_buffer()
+        self.monitor_dropped_frames = 0
         self._last_monitor_block = np.zeros((0, self.channels), dtype=np.float32)
         self.monitor_error: str | None = None
 
+    def _new_monitor_buffer(self):
+        return MonitorBuffer(max(self.blocksize * 8, self.sample_rate // 4), self.channels)
+
     def set_mic_volume(self, v: float) -> float:
         """マイク音量を設定（0.0〜1.0）。"""
+        clipped = float(np.clip(v, 0.0, 1.0))
         with self._lock:
-            self._mic_volume = float(np.clip(v, 0.0, 1.0))
-            return self._mic_volume
+            self._mic_volume = clipped
+        return clipped
 
     def set_mic_gain_db(self, db: float) -> float:
         """マイクの入力ゲイン（0〜36 dB）。音量より前に掛け、マイクだけ 1.0 で切る。"""
@@ -110,8 +118,8 @@ class AudioMixer:
 
     def set_playback_volume(self, v: float) -> float:
         """BGM と SE の音量を同じ値にする（0.0〜1.0）。"""
+        clipped = float(np.clip(v, 0.0, 1.0))
         with self._lock:
-            clipped = float(np.clip(v, 0.0, 1.0))
             self._playback_volume = clipped
             self._bgm_volume = clipped
             self._se_volume = clipped
@@ -119,15 +127,17 @@ class AudioMixer:
 
     def set_bgm_volume(self, v: float) -> float:
         """BGM 音量を設定（0.0〜1.0）。再生中の BGM にも効く。"""
+        clipped = float(np.clip(v, 0.0, 1.0))
         with self._lock:
-            self._bgm_volume = float(np.clip(v, 0.0, 1.0))
-            return self._bgm_volume
+            self._bgm_volume = clipped
+        return clipped
 
     def set_se_volume(self, v: float) -> float:
         """SE 音量を設定（0.0〜1.0）。再生中の SE にも効く。"""
+        clipped = float(np.clip(v, 0.0, 1.0))
         with self._lock:
-            self._se_volume = float(np.clip(v, 0.0, 1.0))
-            return self._se_volume
+            self._se_volume = clipped
+        return clipped
 
     def set_kind_gain(self, kind: str, gain: float) -> float:
         """再生中の BGM か SE に、枠ごとの初期音量を掛ける。"""
@@ -157,10 +167,21 @@ class AudioMixer:
             enabled=enabled, semitones=semitones, mode=mode, formant=formant
         )
 
+    def configure_blocksize(self, blocksize: int) -> None:
+        """Change the callback block size only when the stream is stopped."""
+        if type(blocksize) is not int or blocksize not in (128, 256, 512, 1024, 2048):
+            raise ValueError("対応するバッファサイズを選択してください")
+        with self._lock:
+            if self._running:
+                raise AudioMixerError("音声ストリーム停止中のみ変更できます")
+            with self._monitor_lock:
+                self.blocksize = blocksize
+                self._monitor_buffer = self._new_monitor_buffer()
+
     def configure_channels(self, requested, output_capacity):
         self.stop()
         self.channels = 2 if requested == 2 and output_capacity >= 2 else 1
-        self._monitor_pending = np.zeros((0, self.channels), np.float32)
+        self._monitor_buffer = self._new_monitor_buffer()
         return self.channels
 
     def set_send_app(self, enabled: bool) -> None:
@@ -209,6 +230,7 @@ class AudioMixer:
         self.monitor_error = None
         self.last_stream_status = ""
         self.buffer_events = 0
+        self.monitor_dropped_frames = 0
         stream = None
 
         try:
@@ -222,7 +244,8 @@ class AudioMixer:
         requested = self.channels
         for count in ((2, 1) if requested == 2 else (requested,)):
             self.channels = count
-            self._monitor_pending = np.zeros((0, count), np.float32)
+            self.mic_effects = MicEffects(self.sample_rate, self.mic_effects.settings)
+            self._monitor_buffer = self._new_monitor_buffer()
             stream = None
             try:
                 stream = sd.Stream(
@@ -262,7 +285,7 @@ class AudioMixer:
         self._cancel_monitor_timer()
         monitor = self._take_monitor_stream()
         with self._monitor_lock:
-            self._monitor_pending = np.zeros((0, self.channels), dtype=np.float32)
+            self._monitor_buffer.clear()
 
         for target in (stream, monitor):
             if target is None:
@@ -331,7 +354,7 @@ class AudioMixer:
         with self._lock:
             busy = bool(self._playbacks)
         with self._monitor_lock:
-            pending = self._monitor_pending.shape[0] > 0
+            pending = self._monitor_buffer.size > 0
             if busy or pending:
                 self._monitor_timer = None
                 rearm = True
@@ -417,6 +440,8 @@ class AudioMixer:
             raise AudioMixerError("空のサンプルは再生できません")
 
         arr = self._match_channels(arr)
+        # Large writable input copies must not block the real-time callback.
+        arr = arr.copy() if arr.flags.writeable else arr
         play_kind = kind if kind in ("bgm", "se") else "se"
         self._ensure_monitor()
         if self.monitor_error and not self._send_app:
@@ -434,7 +459,7 @@ class AudioMixer:
             self._playbacks[play_id] = _Playback(
                 play_id=play_id,
                 fade_in_total=fade_in,
-                samples=arr.copy() if arr.flags.writeable else arr,
+                samples=arr,
                 position=start if loop else 0,
                 loop_start=start, loop_end=end,
                 loop=bool(loop),
@@ -444,10 +469,11 @@ class AudioMixer:
             return play_id
 
     def set_play_gain(self, play_id, gain):
+        clipped = float(np.clip(gain, 0, 1))
         with self._lock:
             playback = self._playbacks.get(play_id)
             if playback:
-                playback.gain = float(np.clip(gain, 0, 1))
+                playback.gain = clipped
 
     def stop_play(self, play_id: int) -> None:
         """指定した再生IDを停止する。"""
@@ -517,7 +543,7 @@ class AudioMixer:
         with self._lock:
             self._playbacks.clear()
             with self._monitor_lock:
-                self._monitor_pending = self._monitor_pending[:0]
+                self._monitor_buffer.clear()
 
     def active_playback_count(self) -> int:
         """再生中の本数。"""
@@ -606,8 +632,8 @@ class AudioMixer:
 
         return mixed, effects
 
-    def _mix_block(self, mic_block: np.ndarray) -> np.ndarray:
-        """マイクブロックと再生をミックスして返す（テスト用に公開）。
+    def _prepare_mic(self, mic_block: np.ndarray) -> np.ndarray:
+        """マイクブロックを整形し、ボイス処理を行う。
 
         Args:
             mic_block: float32 の (frames,) または (frames, C)
@@ -621,26 +647,33 @@ class AudioMixer:
         elif mic.ndim != 2:
             raise AudioMixerError(f"不正な mic_block: ndim={mic.ndim}")
 
-        frames = mic.shape[0]
         mic = self._match_channels(mic)
-        mic = self._voice.process(mic)
+        return self._voice.process(self.mic_effects.process(mic))
 
+    def _mix_block(self, mic_block: np.ndarray) -> np.ndarray:
+        """Offline/test entry; prepare microphone before entering the mix lock."""
+        mic = self._prepare_mic(mic_block)
         with self._lock:
-            mic_vol = 0.0 if self._mic_muted else self._mic_volume
-            bgm, se = self._read_playback_block(frames)
-            if self._mic_gain_db:
-                gain = np.float32(10 ** (self._mic_gain_db / 20))
-                mic = np.clip(mic * gain, -1.0, 1.0)
-            mic = mic * np.float32(mic_vol)
-            mic, bgm = self.dynamics.process(mic, bgm)
-            app_audio = bgm + se
-            self._last_monitor_block = self._limit_monitor.process(app_audio, self.ceiling)
-            raw = mic + app_audio if self._send_app else mic
-            out = self._limit_mix.process(raw, self.ceiling)
-            for name, signal in (("MIC", mic), ("BGM", bgm), ("SE", se)):
-                self.meters.measure(name, signal)
-            self.meters.measure("MIX", out, overload=peak(raw) > (self.ceiling or 1.0))
-            return out
+            return self._mix_prepared(mic)
+
+    def _mix_prepared(self, mic):
+        """Caller holds the mix lock through output publication."""
+        frames = mic.shape[0]
+        mic_vol = 0.0 if self._mic_muted else self._mic_volume
+        bgm, se = self._read_playback_block(frames)
+        if self._mic_gain_db:
+            gain = np.float32(10 ** (self._mic_gain_db / 20))
+            mic = np.clip(mic * gain, -1.0, 1.0)
+        mic = mic * np.float32(mic_vol)
+        mic, bgm = self.dynamics.process(mic, bgm)
+        app_audio = bgm + se
+        self._last_monitor_block = self._limit_monitor.process(app_audio, self.ceiling)
+        raw = mic + app_audio if self._send_app else mic
+        out = self._limit_mix.process(raw, self.ceiling)
+        for name, signal in (("MIC", mic), ("BGM", bgm), ("SE", se)):
+            self.meters.measure(name, signal)
+        self.meters.measure("MIX", out, overload=peak(raw) > (self.ceiling or 1.0))
+        return out
 
     def _push_monitor(self, block: np.ndarray) -> None:
         """アプリ音をモニター用バッファへ積む。マイクは含めない。"""
@@ -651,20 +684,13 @@ class AudioMixer:
         if audio.size == 0:
             return
         with self._monitor_lock:
-            self._monitor_pending = np.concatenate((self._monitor_pending, audio))
-            cap = max(self.blocksize * 8, self.sample_rate // 4)
-            if self._monitor_pending.shape[0] > cap:
-                self._monitor_pending = self._monitor_pending[-cap:]
+            self.monitor_dropped_frames += self._monitor_buffer.push(audio)
 
     def _pop_monitor(self, frames: int) -> np.ndarray:
         """モニター出力へ渡す frames 分。足りなければ無音。"""
         out = np.zeros((frames, self.channels), dtype=np.float32)
         with self._monitor_lock:
-            have = self._monitor_pending.shape[0]
-            n = min(frames, have)
-            if n:
-                out[:n] = self._monitor_pending[:n]
-                self._monitor_pending = self._monitor_pending[n:]
+            self._monitor_buffer.pop_into(out)
         return out
 
     def _stream_callback(
@@ -677,11 +703,12 @@ class AudioMixer:
     ) -> None:
         """sounddevice コールバック。"""
         del frames, time_info
+        mic = self._prepare_mic(indata)
         with self._lock:
             if status:
                 self.buffer_events += 1
                 self.last_stream_status = str(status)
-            outdata[:] = self._mix_block(indata)
+            outdata[:] = self._mix_prepared(mic)
             self._push_monitor(self._last_monitor_block)
 
     def _monitor_callback(
@@ -696,8 +723,13 @@ class AudioMixer:
         if status:
             self.buffer_events += 1
             self.last_stream_status = f"モニター: {status}"
-        audio = self._pop_monitor(frames)
-        if outdata.ndim == 1 or outdata.shape[1] == 1:
-            outdata[:] = audio.mean(axis=1).reshape(outdata.shape)
+        target = outdata.reshape(-1, 1) if outdata.ndim == 1 else outdata
+        if target.shape[1] == self.channels:
+            with self._monitor_lock:
+                self._monitor_buffer.pop_into(target)
         else:
-            outdata[:] = audio
+            audio = self._pop_monitor(frames)
+            if target.shape[1] == 1:
+                target[:, 0] = audio.mean(axis=1)
+            else:
+                target[:] = self._match_channels(audio)

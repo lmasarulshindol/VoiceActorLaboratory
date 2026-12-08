@@ -16,6 +16,7 @@ from stream_soundboard.edit_history import EditHistory
 from stream_soundboard.cues import Cue, new_id
 from stream_soundboard.persistence import atomic_bytes, read_object, write_json
 from stream_soundboard.audio_dsp import DynamicsSettings
+from stream_soundboard.mic_effects import MicEffectsSettings
 from stream_soundboard.voice_changer import clamp_semitones, normalize_voice_mode
 
 
@@ -106,9 +107,13 @@ class SoundboardState:
     contrast: bool = False
     compact: bool = False
     font_scale: float = 1.0
+    live_view: str = "一覧"
+    blocksize: int = 1024
+    loudness_target: float | None = None
     window_size: list[int] = field(default_factory=list)
     channels: int = 1
     dynamics: DynamicsSettings = field(default_factory=DynamicsSettings)
+    mic_effects: MicEffectsSettings = field(default_factory=MicEffectsSettings)
     limiter_ceiling: float | None = 1.0
     confirm_before_play: bool = True  # 再生前確認ダイアログ
     bgm_repeat: bool = True  # BGMは繰り返す
@@ -297,10 +302,16 @@ class ConfigStore:
             fade_seconds=_bounded(raw.get("fade_seconds"), 0, 15, 2),
             contrast=raw.get("contrast") is True, compact=raw.get("compact") is True,
             font_scale=_bounded(raw.get("font_scale"), .85, 1.5, 1),
+            live_view=raw["live_view"] if raw.get("live_view") in ("一覧", "パッド", "キュー") else "一覧",
+            blocksize=raw["blocksize"] if type(raw.get("blocksize")) is int
+                      and raw["blocksize"] in (128, 256, 512, 1024, 2048) else 1024,
             window_size=raw["window_size"] if isinstance(raw.get("window_size"), list)
                         and len(raw["window_size"]) == 2 and all(type(n) is int and n > 0 for n in raw["window_size"]) else [],
+            loudness_target=(float(raw["loudness_target"]) if type(raw.get("loudness_target")) in (int, float)
+                             and -24 <= raw["loudness_target"] <= -14 else None),
             channels=2 if raw.get("channels") == 2 else 1,
             dynamics=DynamicsSettings.from_dict(raw.get("dynamics")),
+            mic_effects=MicEffectsSettings.from_dict(raw.get("mic_effects")),
             limiter_ceiling=(None if raw.get("limiter_ceiling", 1.0) is None
                              else max(0.1, _clamp_volume(raw.get("limiter_ceiling", 1.0)))),
             confirm_before_play=confirm_before_play,
@@ -330,6 +341,8 @@ class ConfigStore:
             **self.original,
             "schema_version": 1, "contrast": self.state.contrast, "compact": self.state.compact,
             "font_scale": self.state.font_scale, "window_size": self.state.window_size,
+            "live_view": self.state.live_view, "blocksize": self.state.blocksize,
+            "loudness_target": self.state.loudness_target,
             "profile_types": self.state.profile_types,
             "cue_sheets": {name: [asdict(c) for c in cues] for name, cues in self.state.cue_sheets.items()},
             "multi_se": self.state.multi_se, "crossfade": self.state.crossfade,
@@ -355,6 +368,7 @@ class ConfigStore:
             "mix_enabled": self.state.mix_enabled,
             "channels": self.state.channels,
             "dynamics": asdict(self.state.dynamics),
+            "mic_effects": asdict(self.state.mic_effects),
             "limiter_ceiling": self.state.limiter_ceiling,
             "confirm_before_play": self.state.confirm_before_play,
             "bgm_repeat": self.state.bgm_repeat,

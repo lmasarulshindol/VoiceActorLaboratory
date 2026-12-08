@@ -25,10 +25,11 @@ class AudioCache:
         self.closed = False
 
     @staticmethod
-    def key(path, rate, channels):
+    def key(path, rate, channels, loudness_target=None):
         path = Path(path).resolve()
         stat = path.stat()
-        return (path, stat.st_mtime_ns, stat.st_size, rate, channels)
+        key = (path, stat.st_mtime_ns, stat.st_size, rate, channels)
+        return key if loudness_target is None else (*key, float(loudness_target))
 
     def state(self, key):
         with self.lock:
@@ -43,7 +44,7 @@ class AudioCache:
             return self.waves.get(key)
 
     def _decode(self, key):
-        data = self.loader(key[0], key[3], key[4])
+        data = self.loader(key[0], key[3], key[4], *key[5:])
         envelope = waveform_peaks(data)
         with self.lock:
             if not self.closed:

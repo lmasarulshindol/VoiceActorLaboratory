@@ -161,6 +161,9 @@ class SoundLibrary:
 
     def key(self, path):
         b = self.board
+        target = b.store.state.loudness_target
+        if target is not None:
+            return self.cache.key(path, b.player.sample_rate, b.player.channels, target)
         return self.cache.key(path, b.player.sample_rate, b.player.channels)
 
     def preload(self):
