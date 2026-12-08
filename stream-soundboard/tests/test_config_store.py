@@ -336,6 +336,47 @@ class TestConfigStore:
         assert s.state.playback_volume == pytest.approx(0.9)
         assert s.state.volume == pytest.approx(0.9)
 
+    def test_マイク種類ごとの入力ゲイン(self, tmp_path: Path):
+        path = tmp_path / "mic-gain.json"
+        s1 = ConfigStore(path)
+        s1.load()
+        assert s1.state.mic_type == "condenser"
+        assert s1.current_mic_gain_db() == pytest.approx(0.0)
+        assert s1.state.mic_gain_dynamic_db == pytest.approx(24.0)
+        assert s1.set_mic_type("dynamic") == "dynamic"
+        assert s1.current_mic_gain_db() == pytest.approx(24.0)
+        assert s1.set_mic_gain_db(30.4) == pytest.approx(30.4)
+        assert s1.set_mic_gain_db(80) == pytest.approx(36.0)
+        s1.set_mic_type("condenser")
+        assert s1.current_mic_gain_db() == pytest.approx(0.0)
+        assert s1.set_mic_gain_db(6) == pytest.approx(6.0)
+        assert s1.set_mic_gain_db(-3) == pytest.approx(0.0)
+        s1.set_mic_type("わけわからない")
+        assert s1.state.mic_type == "condenser"
+        s1.set_mic_type("dynamic")
+        s1.save()
+
+        s2 = ConfigStore(path)
+        s2.load()
+        assert s2.state.mic_type == "dynamic"
+        assert s2.state.mic_gain_dynamic_db == pytest.approx(36.0)
+        assert s2.state.mic_gain_condenser_db == pytest.approx(0.0)
+        assert s2.current_mic_gain_db() == pytest.approx(36.0)
+
+    def test_旧設定はコンデンサー0dBのまま(self, tmp_path: Path):
+        path = tmp_path / "legacy-mic.json"
+        path.write_text(
+            '{"listeners": ["デフォルト"], "current_listener": "デフォルト",'
+            ' "slots_by_listener": {}, "mic_volume": 0.8}',
+            encoding="utf-8",
+        )
+        s = ConfigStore(path)
+        s.load()
+        assert s.state.mic_type == "condenser"
+        assert s.state.mic_gain_condenser_db == pytest.approx(0.0)
+        assert s.state.mic_gain_dynamic_db == pytest.approx(24.0)
+        assert s.state.mic_volume == pytest.approx(0.8)
+
     def test_micとplaybackの音量クランプ(self, store: ConfigStore):
         assert store.set_mic_volume(1.8) == 1.0
         assert store.set_mic_volume(-0.5) == 0.0
@@ -385,3 +426,17 @@ class TestConfigStore:
     def test_音量パターンの範囲外はエラー(self, store: ConfigStore):
         with pytest.raises(IndexError):
             store.record_volume_preset(5, kind="bgm")
+
+
+def test_配布exeは隣の空設定を使う(monkeypatch, tmp_path: Path):
+    import sys
+
+    from main import default_config_path
+
+    exe = tmp_path / "StreamSoundboard.exe"
+    exe.write_bytes(b"")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(exe))
+    path = default_config_path()
+    assert path == tmp_path / "config.json"
+    assert path.exists() is False

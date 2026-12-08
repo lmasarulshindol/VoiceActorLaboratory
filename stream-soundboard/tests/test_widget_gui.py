@@ -112,10 +112,7 @@ class TestRightClickMenus:
     def test_割当削除(self, widget: StreamSoundboardWidget, tmp_path: Path):
         widget.store.assign_slot(0, str(tmp_path / "x.wav"), label="消す")
         widget._context_index = 0
-        with patch(
-            "stream_soundboard.widget_gui.messagebox.askokcancel", return_value=True
-        ):
-            widget._menu_clear()
+        widget._menu_clear()
         assert widget.store.get_slots()[0].is_assigned() is False
 
 
@@ -258,6 +255,38 @@ class TestLayoutAndVolume:
             widget._menu_edit_description()
         assert widget.store.get_slots()[0].description == "拍手のあと"
         assert widget._description_vars[0].get() == "拍手のあと"
+
+    def test_ボイスチェンジは設定を隠しても見える(self, widget: StreamSoundboardWidget):
+        assert widget._voice_frame.master == widget._live_controls
+        assert widget._voice_frame.winfo_manager() == "pack"
+        widget._settings_frame.pack_forget()
+        assert widget._settings_frame.winfo_manager() == ""
+        assert widget._voice_frame.winfo_manager() == "pack"
+        with patch("tkinter.messagebox.askokcancel", return_value=True):
+            widget.performance.change_mode("リハーサル")
+        assert widget._voice_frame.winfo_manager() == ""
+        widget.performance.change_mode("準備")
+        assert widget._voice_frame.winfo_manager() == "pack"
+        slaves = widget._live_controls.pack_slaves()
+        assert slaves.index(widget._voice_frame) == slaves.index(widget._volume_rows[0].master) + 1
+
+    def test_マイク種類でゲインが切り替わる(self, widget: StreamSoundboardWidget):
+        assert widget._mic_gain_var.get() == 0
+        assert widget._mic_type_buttons["condenser"].cget("bg") == "#2f6b4f"
+        widget._on_mic_type("dynamic")
+        assert widget.store.state.mic_type == "dynamic"
+        assert widget._mic_gain_var.get() == 24
+        widget.mixer.set_mic_gain_db.assert_called_with(24)
+        widget._mic_gain_var.set(30)
+        widget._on_mic_gain()
+        assert widget.store.state.mic_gain_dynamic_db == pytest.approx(30.0)
+        widget._on_mic_type("condenser")
+        assert widget._mic_gain_var.get() == 0
+        assert widget.store.state.mic_gain_dynamic_db == pytest.approx(30.0)
+        widget._mic_gain_var.set(40)
+        widget._on_mic_gain()
+        assert widget._mic_gain_var.get() == 36
+        assert widget.store.current_mic_gain_db() == pytest.approx(36.0)
 
     def test_音量は0から100(self, widget: StreamSoundboardWidget):
         widget._mic_vol_var.set(150)
@@ -426,9 +455,43 @@ class TestVoiceGui:
         widget.mixer.set_voice.reset_mock()
         widget._apply_voice_preset("high")
         widget.mixer.set_voice.assert_called_with(
-            enabled=True, semitones=3.0, formant=4.0, mode="pitch"
+            enabled=True, semitones=3.0, formant=0.0, mode="pitch"
         )
         assert widget.store.state.voice_enabled is True
         assert widget.store.state.voice_semitones == 3
-        assert widget.store.state.voice_formant == 4
+        assert widget.store.state.voice_formant == 0
         assert widget._voice_var.get() is True
+
+    def test_音程を動かしてもオフのまま(self, widget: StreamSoundboardWidget):
+        widget._voice_var.set(False)
+        widget.store.set_voice_enabled(False)
+        widget._voice_semi_var.set(5)
+        widget._on_voice_semitones()
+        widget._voice_formant_var.set(-4)
+        widget._on_voice_formant()
+        assert widget.store.state.voice_enabled is False
+        assert widget._voice_var.get() is False
+        assert widget.store.state.voice_semitones == 5
+        assert widget.store.state.voice_formant == -4
+
+
+def test_reconnect_drops_missing_mic_and_reopens(widget: StreamSoundboardWidget, monkeypatch):
+    from stream_soundboard.audio_devices import DeviceInfo
+    from stream_soundboard import widget_gui as gui
+
+    mic = DeviceInfo(7, "Test Mic", 1, 0, 48000.0)
+    cable = DeviceInfo(8, "CABLE Input", 0, 2, 48000.0)
+    monkeypatch.setattr(gui, "reset_portaudio", lambda: None)
+    monkeypatch.setattr(gui, "list_input_devices", lambda: [mic])
+    monkeypatch.setattr(gui, "list_output_devices", lambda: [cable])
+    monkeypatch.setattr(gui, "get_default_input_device", lambda: mic)
+    monkeypatch.setattr(gui, "get_default_output_device", lambda: cable)
+    monkeypatch.setattr(gui, "find_device_by_name", lambda *args, **kwargs: cable)
+    widget.store.state.input_device_name = "消えたマイク"
+    widget.store.state.output_device_name = "CABLE Input"
+    widget.performance.fault = "ミックス出力が停止しました"
+    widget.mixer.is_running.return_value = True
+    widget.performance.reconnect()
+    assert widget.mixer.start.call_args.args[:2] == (7, 8)
+    assert widget._input_var.get() == "Test Mic"
+    assert widget.performance.fault == ""

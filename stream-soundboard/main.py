@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import os
+import subprocess
 import sys
 import tkinter as tk
 from pathlib import Path
@@ -14,11 +16,52 @@ from stream_soundboard.widget_gui import StreamSoundboardWidget
 
 
 def default_config_path() -> Path:
-    """ユーザーホーム配下に設定を保存。"""
+    """配布 exe は exe の隣。ファイルが無ければ空。開発時はホーム。"""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent / "config.json"
     return Path.home() / ".stream_soundboard" / "config.json"
 
 
+def is_store_python(executable: str) -> bool:
+    """Store 版 Python はマイクの同意が Deny で、入力ストリームを開けない。"""
+    return "WindowsApps" in executable and "PythonSoftwareFoundation" in executable
+
+
+def local_python310() -> Path | None:
+    root = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Python" / "Python310"
+    for name in ("pythonw.exe", "python.exe"):
+        path = root / name
+        if path.is_file():
+            return path
+    return None
+
+
+def relaunch_if_store_python() -> None:
+    """py -3 が Store 版でも、マイクを使える Python 3.10 で同じ引数のまま開き直す。"""
+    if getattr(sys, "frozen", False):
+        return
+    if not is_store_python(str(Path(sys.executable).resolve())):
+        return
+    target = local_python310()
+    if target is None:
+        from tkinter import messagebox
+
+        messagebox.showerror(
+            "マイクを開けません",
+            "Microsoft Store 版の Python はマイクが許可されていません。\n"
+            "Python 3.10 が見つからないため、切り替えできませんでした。",
+        )
+        return
+    subprocess.Popen(
+        [str(target), str(Path(__file__).resolve()), *sys.argv[1:]],
+        cwd=os.getcwd(),
+        close_fds=True,
+    )
+    raise SystemExit(0)
+
+
 def main() -> None:
+    relaunch_if_store_python()
     config_path = default_config_path()
     parser = argparse.ArgumentParser(description="Stream Soundboard")
     parser.add_argument("--control", metavar="ACTION", help="起動中のボードに操作を送る")
@@ -39,6 +82,7 @@ def main() -> None:
 
     mixer = AudioMixer()
     mixer.set_mic_volume(store.state.mic_volume)
+    mixer.set_mic_gain_db(store.current_mic_gain_db())
     mixer.set_bgm_volume(store.state.bgm_volume)
     mixer.set_se_volume(store.state.se_volume)
 

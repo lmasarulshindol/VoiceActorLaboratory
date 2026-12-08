@@ -25,6 +25,7 @@ from stream_soundboard.audio_devices import (
     get_default_output_device,
     list_input_devices,
     list_output_devices,
+    reset_portaudio,
 )
 from stream_soundboard.appearance import Appearance
 from stream_soundboard.live_list import LiveSlots
@@ -104,6 +105,7 @@ class StreamSoundboardWidget:
         self._volume_fades: dict[str, dict] = {}
         self._volume_fade_after: str | None = None
         self._mic_vol_var = tk.IntVar(value=self._percent(store.state.mic_volume))
+        self._mic_gain_var = tk.IntVar(value=int(round(store.current_mic_gain_db())))
         self._bgm_vol_var = tk.IntVar(value=self._percent(store.state.bgm_volume))
         self._se_vol_var = tk.IntVar(value=self._percent(store.state.se_volume))
         self._voice_var = tk.BooleanVar(value=store.state.voice_enabled)
@@ -369,6 +371,50 @@ class StreamSoundboardWidget:
         self.input_combo.pack(fill="x", pady=(1, 4))
         self.input_combo.bind("<<ComboboxSelected>>", self._on_devices_changed)
 
+        mic_row = tk.Frame(devices, bg=BG)
+        mic_row.pack(fill="x", pady=(0, 4))
+        self._mic_type_buttons: dict[str, tk.Button] = {}
+        for key, label in (("condenser", "コンデンサー"), ("dynamic", "ダイナミック")):
+            btn = tk.Button(
+                mic_row,
+                text=label,
+                font=("Segoe UI", 8),
+                relief="flat",
+                bd=0,
+                padx=6,
+                pady=2,
+                cursor="hand2",
+                command=lambda k=key: self._on_mic_type(k),
+            )
+            btn.pack(side="left", padx=(0, 4))
+            self._mic_type_buttons[key] = btn
+        tk.Label(
+            mic_row, text="入力ゲイン", fg=FG_DIM, bg=BG, font=("Segoe UI", 8)
+        ).pack(side="left", padx=(6, 0))
+        gain_spin = tk.Spinbox(
+            mic_row,
+            from_=0,
+            to=36,
+            increment=1,
+            textvariable=self._mic_gain_var,
+            width=3,
+            command=self._on_mic_gain,
+            bg=BTN_BG,
+            fg="#e8ecf2",
+            buttonbackground=BTN_BG,
+            insertbackground="#e8ecf2",
+            relief="flat",
+            justify="right",
+            font=("Segoe UI", 9),
+        )
+        gain_spin.pack(side="left", padx=(4, 0))
+        gain_spin.bind("<Return>", lambda e: self._on_mic_gain())
+        gain_spin.bind("<FocusOut>", lambda e: self._on_mic_gain())
+        tk.Label(mic_row, text="dB", fg=FG_DIM, bg=BG, font=("Segoe UI", 8)).pack(
+            side="left", padx=(2, 0)
+        )
+        self._refresh_mic_type_buttons()
+
         self._label(devices, "ミックス出力（仮想ケーブル推奨）").pack(fill="x")
         self.output_combo = ttk.Combobox(
             devices, textvariable=self._output_var, state="readonly", width=28
@@ -495,7 +541,7 @@ class StreamSoundboardWidget:
             spin.bind("<Return>", lambda e, fn=handler: self._on_volume_entry(e, fn))
             spin.bind("<FocusOut>", lambda e, fn=handler: self._on_volume_entry(e, fn))
 
-        voice = tk.Frame(self._settings_frame, bg=BG)
+        voice = self._voice_frame = tk.Frame(self._live_controls, bg=BG)
         voice.pack(fill="x", pady=(8, 0))
         tk.Checkbutton(
             voice,
@@ -1106,13 +1152,13 @@ class StreamSoundboardWidget:
         saved_in = self.store.state.input_device_name
         saved_out = self.store.state.output_device_name
 
-        if saved_in:
+        if saved_in in in_names:
             self._input_var.set(saved_in)
         else:
             default_in = get_default_input_device()
             self._input_var.set(default_in.name if default_in else (in_names[0] if in_names else ""))
 
-        if saved_out:
+        if saved_out in out_names:
             self._output_var.set(saved_out)
         else:
             cable = find_device_by_name("cable", kind="output") or find_device_by_name(
@@ -1136,7 +1182,7 @@ class StreamSoundboardWidget:
         if saved == MONITOR_OFF:
             self._monitor_var.set(MONITOR_OFF)
             return
-        if saved and saved != mix_out and not self._is_cable_name(saved):
+        if saved and saved in out_names and saved != mix_out and not self._is_cable_name(saved):
             self._monitor_var.set(saved)
             return
         self._monitor_var.set(self._default_monitor_name(out_names, mix_out))
@@ -1181,7 +1227,30 @@ class StreamSoundboardWidget:
         if self.mixer.is_running() and self.store.state.mix_enabled:
             self._start_mix()
 
-    def _start_mix(self) -> None:
+    def _keep_device_choice(self, input_name: str, output_name: str, monitor_name: str) -> None:
+        """読み直し後も、まだ存在する機器の選択は残す。消えた名前は一覧の初期値に任せる。"""
+        if input_name and any(d.name == input_name for d in self._input_devices):
+            self._input_var.set(input_name)
+        if output_name and any(d.name == output_name for d in self._output_devices):
+            self._output_var.set(output_name)
+        if monitor_name == MONITOR_OFF or any(d.name == monitor_name for d in self._output_devices):
+            self._monitor_var.set(monitor_name)
+
+    def _start_mix(self, *, reset_host: bool = False) -> None:
+        chosen_in = self._input_var.get()
+        chosen_out = self._output_var.get()
+        chosen_mon = self._monitor_var.get()
+        if reset_host:
+            self.mixer.stop()
+            try:
+                reset_portaudio()
+            except Exception as exc:
+                self.performance.fault = f"音声装置の再初期化に失敗しました: {exc}。再接続してください"
+                self.performance.refresh()
+                self._set_status(self.performance.fault)
+                return
+            self._refresh_device_lists()
+            self._keep_device_choice(chosen_in, chosen_out, chosen_mon)
         in_idx = self._resolve_device_index(self._input_var.get(), self._input_devices)
         out_idx = self._resolve_device_index(self._output_var.get(), self._output_devices)
         if in_idx is None or out_idx is None:
@@ -1192,14 +1261,14 @@ class StreamSoundboardWidget:
         mon_name = self._monitor_var.get()
         mon_idx = self._resolve_device_index(mon_name, self._output_devices)
         if mon_name and mon_name != MONITOR_OFF and mon_idx is None:
-            self.performance.fault = f"モニター「{mon_name}」が見つかりません。準備で選択して再接続してください"
-            self.performance.refresh()
-            self._set_status(self.performance.fault)
-            return
+            mon_idx = None
+            mon_name = MONITOR_OFF
+            self._monitor_var.set(MONITOR_OFF)
         if mon_idx == out_idx or self._is_cable_name(mon_name):
             mon_idx = None
         try:
             self.mixer.set_mic_volume(self.store.state.mic_volume)
+            self.mixer.set_mic_gain_db(self.store.current_mic_gain_db())
             self.mixer.set_bgm_volume(self.store.state.bgm_volume)
             self.mixer.set_se_volume(self.store.state.se_volume)
             self.mixer.set_mic_muted(bool(self._mic_mute_var.get()))
@@ -1207,6 +1276,7 @@ class StreamSoundboardWidget:
             capacity = next(d.max_output_channels for d in self._output_devices if d.index == out_idx)
             actual = self.mixer.configure_channels(self.store.state.channels, capacity)
             self.mixer.start(in_idx, out_idx, monitor_device=mon_idx)
+            self.performance.apply_send_route()
             self.player.channels = self.mixer.channels
             self.performance.fault = ""
             self.performance.channel_note = self.mixer.channel_notice or (
@@ -1434,9 +1504,6 @@ class StreamSoundboardWidget:
         self.store.set_voice_semitones(semi)
         if self.store.state.voice_mode == "robot":
             self.store.set_voice_mode("pitch")
-        if semi != 0 and not self._voice_var.get():
-            self._voice_var.set(True)
-            self.store.set_voice_enabled(True)
         self._apply_voice_to_mixer()
         self._schedule_save("_voice_save_after")
         self._refresh_voice_buttons()
@@ -1462,9 +1529,6 @@ class StreamSoundboardWidget:
         self.store.set_voice_formant(formant)
         if self.store.state.voice_mode == "robot":
             self.store.set_voice_mode("pitch")
-        if formant != 0 and not self._voice_var.get():
-            self._voice_var.set(True)
-            self.store.set_voice_enabled(True)
         self._apply_voice_to_mixer()
         self._schedule_save("_voice_formant_save_after")
         self._refresh_voice_buttons()
@@ -1525,6 +1589,33 @@ class StreamSoundboardWidget:
         self.store.set_mic_volume(vol)
         self.mixer.set_mic_volume(vol)
         self._schedule_save("_mic_save_after")
+
+    def _refresh_mic_type_buttons(self) -> None:
+        for key, btn in self._mic_type_buttons.items():
+            if key == self.store.state.mic_type:
+                btn.configure(bg="#2f6b4f", fg="#ffffff", activebackground="#2f6b4f")
+            else:
+                btn.configure(bg="#2a3140", fg="#8a93a3", activebackground="#3d4660")
+
+    def _on_mic_type(self, mic_type: str) -> None:
+        self.store.set_mic_type(mic_type)
+        gain = int(round(self.store.current_mic_gain_db()))
+        self._mic_gain_var.set(gain)
+        self.mixer.set_mic_gain_db(gain)
+        self._refresh_mic_type_buttons()
+        self.store.save()
+
+    def _on_mic_gain(self, _value=None) -> None:
+        try:
+            requested = float(self._mic_gain_var.get())
+        except (tk.TclError, TypeError, ValueError):
+            requested = self.store.current_mic_gain_db()
+        gain = self.store.set_mic_gain_db(requested)
+        shown = int(round(gain))
+        if shown != requested:
+            self._mic_gain_var.set(shown)
+        self.mixer.set_mic_gain_db(gain)
+        self._schedule_save("_mic_gain_save_after")
 
     def _on_bgm_volume(self, _value=None) -> None:
         if self._vol_guard:
@@ -2164,6 +2255,8 @@ class StreamSoundboardWidget:
             self._start_mix()
             if not self.mixer.is_running():
                 return
+        if self.mixer.is_running():
+            self.performance.apply_send_route()
 
         if self.store.state.mix_enabled and self.performance.mode != "本番" and not self.performance.send_test.get():
             if self._resolve_device_index(self._monitor_var.get(), self._output_devices) is None:

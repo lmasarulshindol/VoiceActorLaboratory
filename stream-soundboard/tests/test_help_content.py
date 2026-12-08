@@ -23,6 +23,8 @@ class TestHelpContent:
     def test_操作方法に右クリックがある(self):
         assert "右クリック" in help_content.HOW_TO_USE
         assert "左クリック" in help_content.HOW_TO_USE
+        assert "ダイナミック" in help_content.HOW_TO_USE
+        assert "入力ゲイン" in help_content.HOW_TO_USE
 
     def test_URLがhttps(self):
         assert help_content.VB_CABLE_URL.startswith("https://")

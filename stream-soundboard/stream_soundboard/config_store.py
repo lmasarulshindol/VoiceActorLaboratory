@@ -23,6 +23,8 @@ SLOT_COUNT = 40
 LEGACY_BANK_COUNT = 20
 SLOT_KINDS = ("bgm", "se")
 PRESET_COUNT = 5
+MIC_TYPES = ("condenser", "dynamic")
+MIC_GAIN_MAX_DB = 36.0
 DEFAULT_LISTENERS = ["デフォルト"]
 
 
@@ -89,6 +91,9 @@ class SoundboardState:
     output_device_name: str = ""  # 空ならOSデフォルト（仮想ケーブル名を保存する想定）
     monitor_device_name: str = ""  # 空なら自動。"（なし）" でモニターしない
     mic_volume: float = 1.0  # 0.0-1.0
+    mic_type: str = "condenser"  # condenser または dynamic
+    mic_gain_condenser_db: float = 0.0  # 0〜36。音量の前に掛ける
+    mic_gain_dynamic_db: float = 24.0  # ダイナミックは出力が小さいので最初から持ち上げる
     playback_volume: float = 1.0  # 0.0-1.0（SE音量のエイリアス）
     bgm_volume: float = 1.0  # 0.0-1.0
     se_volume: float = 1.0  # 0.0-1.0
@@ -254,6 +259,9 @@ class ConfigStore:
         playback_volume = se_volume
 
         mic_volume = _clamp_volume(raw.get("mic_volume", 1.0))
+        mic_type = raw.get("mic_type") if raw.get("mic_type") in MIC_TYPES else "condenser"
+        mic_gain_condenser_db = _bounded(raw.get("mic_gain_condenser_db"), 0, MIC_GAIN_MAX_DB, 0)
+        mic_gain_dynamic_db = _bounded(raw.get("mic_gain_dynamic_db"), 0, MIC_GAIN_MAX_DB, 24)
         input_device_name = str(raw.get("input_device_name") or "")
         output_device_name = str(raw.get("output_device_name") or "")
         monitor_device_name = str(raw.get("monitor_device_name") or "")
@@ -277,6 +285,9 @@ class ConfigStore:
             output_device_name=output_device_name,
             monitor_device_name=monitor_device_name,
             mic_volume=mic_volume,
+            mic_type=mic_type,
+            mic_gain_condenser_db=mic_gain_condenser_db,
+            mic_gain_dynamic_db=mic_gain_dynamic_db,
             playback_volume=playback_volume,
             bgm_volume=bgm_volume,
             se_volume=se_volume,
@@ -335,6 +346,9 @@ class ConfigStore:
             "output_device_name": self.state.output_device_name,
             "monitor_device_name": self.state.monitor_device_name,
             "mic_volume": self.state.mic_volume,
+            "mic_type": self.state.mic_type,
+            "mic_gain_condenser_db": self.state.mic_gain_condenser_db,
+            "mic_gain_dynamic_db": self.state.mic_gain_dynamic_db,
             "playback_volume": self.state.se_volume,
             "bgm_volume": self.state.bgm_volume,
             "se_volume": self.state.se_volume,
@@ -519,6 +533,25 @@ class ConfigStore:
         """マイク音量を 0.0〜1.0 にクランプして設定。"""
         self.state.mic_volume = _clamp_volume(v)
         return self.state.mic_volume
+
+    def set_mic_type(self, mic_type: str) -> str:
+        """知らない種類はコンデンサーに戻す。ゲインは種類ごとに覚えている。"""
+        self.state.mic_type = mic_type if mic_type in MIC_TYPES else "condenser"
+        return self.state.mic_type
+
+    def current_mic_gain_db(self) -> float:
+        if self.state.mic_type == "dynamic":
+            return self.state.mic_gain_dynamic_db
+        return self.state.mic_gain_condenser_db
+
+    def set_mic_gain_db(self, db: float) -> float:
+        """今のマイク種類の入力ゲインを 0〜36 dB で設定する。"""
+        value = _bounded(db, 0, MIC_GAIN_MAX_DB, self.current_mic_gain_db())
+        if self.state.mic_type == "dynamic":
+            self.state.mic_gain_dynamic_db = value
+        else:
+            self.state.mic_gain_condenser_db = value
+        return value
 
     def set_playback_volume(self, v: float) -> float:
         """SE音量を 0.0〜1.0 にクランプして設定（volume と同期）。"""

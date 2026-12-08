@@ -21,6 +21,24 @@ class DeviceInfo:
     default_samplerate: float
 
 
+def reset_portaudio() -> None:
+    """切断で残ったデバイス番号を捨て、PortAudio を読み直す。
+
+    プロセスを再起動しないとマイクが戻らないのは、この読み直しをしていないため。
+    開いているストリームは、呼ぶ前に止めておく。
+    """
+    sd = _require_sounddevice()
+    terminate = getattr(sd, "_terminate", None)
+    initialize = getattr(sd, "_initialize", None)
+    if not callable(terminate) or not callable(initialize):
+        return
+    try:
+        terminate()
+    except Exception:
+        pass
+    initialize()
+
+
 def _require_sounddevice():
     """sounddevice を import する。無ければ ImportError。"""
     try:

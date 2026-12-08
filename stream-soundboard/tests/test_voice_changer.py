@@ -9,6 +9,18 @@ from stream_soundboard.config_store import ConfigStore
 from stream_soundboard.voice_changer import VoiceChanger, clamp_semitones
 
 
+def _pulses(freq: float, sr: int = 48000, seconds: float = 1.0) -> np.ndarray:
+    """声帯のパルス列。周期を変えれば高さが変わる。"""
+    n = int(sr * seconds)
+    y = np.zeros(n, dtype=np.float64)
+    period = max(1, int(round(sr / freq)))
+    y[::period] = 1.0
+    decay = np.exp(-np.arange(period, dtype=np.float64) / (period * 0.12))
+    y = np.convolve(y, decay)[:n]
+    peak = float(np.max(np.abs(y))) + 1e-8
+    return (0.5 * y / peak).astype(np.float32)
+
+
 def _sine(freq: float, sr: int = 48000, seconds: float = 1.0) -> np.ndarray:
     t = np.arange(int(sr * seconds), dtype=np.float32) / sr
     return (0.5 * np.sin(2 * np.pi * freq * t)).astype(np.float32)
@@ -50,11 +62,11 @@ def _envelope_peak(samples: np.ndarray, sr: int) -> float:
     return float(freqs[mask][int(np.argmax(env[mask]))])
 
 
-def _f0(samples: np.ndarray, sr: int) -> float:
+def _f0(samples: np.ndarray, sr: int, max_hz: float = 300.0) -> float:
     seg = np.asarray(samples, dtype=np.float64)
     seg = seg - np.mean(seg)
     corr = np.correlate(seg, seg, mode="full")[seg.shape[0] - 1 :]
-    lo, hi = int(sr / 300), int(sr / 70)
+    lo, hi = int(sr / max_hz), int(sr / 70)
     lag = lo + int(np.argmax(corr[lo:hi]))
     return float(sr / lag)
 
@@ -78,17 +90,27 @@ class TestVoiceChanger:
         sr = 48000
         vc = VoiceChanger(sample_rate=sr)
         vc.configure(enabled=True, semitones=12, mode="pitch")
-        out = _process_blocks(vc, _sine(200, sr=sr))
-        peak = _peak_hz(out[sr // 2 :], sr)
-        assert 360 <= peak <= 440
+        out = _process_blocks(vc, _pulses(200, sr=sr))
+        heard = _f0(out[sr // 2 : sr // 2 + 8192], sr, max_hz=500)
+        assert 330 <= heard <= 480
 
     def test_1オクターブ下は約半分の周波数(self):
         sr = 48000
         vc = VoiceChanger(sample_rate=sr)
         vc.configure(enabled=True, semitones=-12, mode="pitch")
-        out = _process_blocks(vc, _sine(200, sr=sr))
-        peak = _peak_hz(out[sr // 2 :], sr)
-        assert 80 <= peak <= 120
+        out = _process_blocks(vc, _pulses(200, sr=sr))
+        heard = _f0(out[sr // 2 : sr // 2 + 8192], sr)
+        assert 80 <= heard <= 130
+
+    def test_音程を上げても母音の響きは大きく動かない(self):
+        sr = 48000
+        vc = VoiceChanger(sample_rate=sr)
+        vc.configure(enabled=True, semitones=5, mode="pitch", formant=0)
+        src = _vowel(f0=140, formant_hz=800, sr=sr)
+        out = _process_blocks(vc, src)
+        mid = slice(sr // 2, sr // 2 + 8192)
+        assert _f0(out[mid], sr) > _f0(src[mid], sr) * 1.2
+        assert abs(_envelope_peak(out[mid], sr) - _envelope_peak(src[mid], sr)) < 300
 
     def test_ロボットは入力と違う(self):
         vc = VoiceChanger()

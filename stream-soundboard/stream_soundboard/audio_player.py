@@ -345,7 +345,15 @@ class AudioPlayer:
             with self._lock:
                 if cancel.is_set():
                     return
-                proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                flags = {}
+                if sys.platform == "win32":
+                    flags["creationflags"] = subprocess.CREATE_NO_WINDOW
+                proc = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    **flags,
+                )
                 self._process = proc
         except OSError as exc:
             raise AudioPlayerError(f"再生プロセス起動に失敗: {exc}") from exc

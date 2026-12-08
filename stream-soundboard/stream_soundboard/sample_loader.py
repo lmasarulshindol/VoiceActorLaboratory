@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Union
@@ -16,6 +17,13 @@ from typing import Union
 import numpy as np
 
 PathLike = Union[str, Path]
+
+
+def _run(args, **kwargs):
+    """ffmpeg などを起動する。Windows では黒い画面を出さない。"""
+    if sys.platform == "win32":
+        kwargs["creationflags"] = kwargs.get("creationflags", 0) | subprocess.CREATE_NO_WINDOW
+    return subprocess.run(args, **kwargs)
 
 
 class SampleLoaderError(Exception):
@@ -120,7 +128,7 @@ def _load_with_ffmpeg(path: Path) -> tuple[np.ndarray, int]:
 
     if ffprobe:
         try:
-            probe = subprocess.run(
+            probe = _run(
                 [
                     ffprobe,
                     "-v",
@@ -167,7 +175,7 @@ def _load_with_ffmpeg(path: Path) -> tuple[np.ndarray, int]:
         "pipe:1",
     ]
     try:
-        result = subprocess.run(
+        result = _run(
             cmd,
             capture_output=True,
             check=False,
@@ -206,7 +214,7 @@ def load_prepared(path: Path, rate: int, channels: int) -> np.ndarray:
         ffmpeg = shutil.which("ffmpeg")
         if ffmpeg:
             with tempfile.TemporaryFile() as pcm:
-                run = subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-i", str(path),
+                run = _run([ffmpeg, "-nostdin", "-v", "error", "-i", str(path),
                                       "-map", "0:a:0", "-f", "f32le", "-ar", str(rate),
                                       "-ac", str(channels), "pipe:1"], stdout=pcm, stderr=subprocess.PIPE)
                 if run.returncode or not pcm.tell():
