@@ -358,6 +358,9 @@ class PerformancePanel:
         count = b.mixer.buffer_events
         if isinstance(count, int):
             note = f"　バッファ警告 {count}件: {b.mixer.last_stream_status}" if count else ""
+            dropped = getattr(b.mixer, "monitor_dropped_frames", 0)
+            if isinstance(dropped, int) and dropped:
+                note += f"　自己モニター超過 {dropped} frames"
             if note != self.buffer_note:
                 self.buffer_note = note
                 self.refresh()

@@ -1,5 +1,6 @@
 """Read-only, one-click performance list. Tree item IDs retain the source row index."""
 
+import tkinter as tk
 from tkinter import ttk
 
 
@@ -7,8 +8,19 @@ class LiveSlots:
     def __init__(self, board, parent):
         self.board = board
         self.frame = ttk.Frame(parent)
+        self.view = tk.StringVar(master=self.frame, value="一覧")
+        self.indices = []
+        self.page = 0
+        self.page_size = 8
+        toolbar = ttk.Frame(self.frame)
+        toolbar.pack(fill="x")
+        for name in ("一覧", "パッド", "キュー"):
+            ttk.Radiobutton(toolbar, text=name, variable=self.view, value=name,
+                            command=self.change_view).pack(side="left", padx=3)
+        self.list_frame = ttk.Frame(self.frame)
+        self.list_frame.pack(fill="both", expand=True)
         self.list = ttk.Treeview(
-            self.frame,
+            self.list_frame,
             show="headings",
             selectmode="browse",
             columns=("slot", "sound", "cue", "status"),
@@ -21,12 +33,84 @@ class LiveSlots:
         ):
             self.list.heading(key, text=title)
             self.list.column(key, width=width, minwidth=32, stretch=stretch)
-        scroll = ttk.Scrollbar(self.frame, command=self.list.yview)
+        scroll = ttk.Scrollbar(self.list_frame, command=self.list.yview)
         self.list.configure(yscrollcommand=scroll.set)
         self.list.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
         self.list.bind("<ButtonRelease-1>", self.click)
         self.list.bind("<Return>", self.enter)
+        self.pad_frame = ttk.Frame(self.frame)
+        self.pad_buttons = []
+        for n in range(self.page_size):
+            button = ttk.Button(self.pad_frame, command=lambda n=n: self.play_pad(n))
+            button.grid(row=n // 2, column=n % 2, sticky="nsew", padx=3, pady=3)
+            self.pad_buttons.append(button)
+        for c in range(2):
+            self.pad_frame.columnconfigure(c, weight=1, uniform="pad")
+        for row in range(4):
+            self.pad_frame.rowconfigure(row, weight=1)
+        nav = ttk.Frame(self.pad_frame)
+        nav.grid(row=4, column=0, columnspan=2, sticky="ew")
+        self.prev_page = ttk.Button(nav, text="前ページ", command=lambda: self.turn_page(-1))
+        self.prev_page.pack(side="left")
+        self.page_label = ttk.Label(nav)
+        self.page_label.pack(side="left", expand=True)
+        self.next_page = ttk.Button(nav, text="次ページ", command=lambda: self.turn_page(1))
+        self.next_page.pack(side="right")
+        self.cue_frame = ttk.Frame(self.frame)
+        self.cue_list = ttk.Treeview(self.cue_frame, show="headings", selectmode="none",
+                                     columns=("number", "scene", "sound", "state"))
+        for key, label, width in (("number", "順", 42), ("scene", "シーン・合図", 160),
+                                  ("sound", "音源", 120), ("state", "状態", 80)):
+            self.cue_list.heading(key, text=label)
+            self.cue_list.column(key, width=width, minwidth=35, stretch=key in ("scene", "sound"))
+        scroll = ttk.Scrollbar(self.cue_frame, command=self.cue_list.yview)
+        self.cue_list.configure(yscrollcommand=scroll.set)
+        self.cue_list.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        self.pad_indices = []
+        self.last_cue = None
+
+    def change_view(self):
+        for panel in (self.list_frame, self.pad_frame, self.cue_frame):
+            panel.pack_forget()
+        panel = {"一覧": self.list_frame, "パッド": self.pad_frame,
+                 "キュー": self.cue_frame}[self.view.get()]
+        panel.pack(fill="both", expand=True)
+        self.refresh(self.indices)
+
+    def turn_page(self, step):
+        self.page += step
+        self.refresh(self.indices)
+
+    def play_pad(self, position):
+        if self.board.performance.mode != "準備" and position < len(self.pad_indices):
+            self.board._play_slot(self.pad_indices[position])
+
+    def refresh_cues(self):
+        b = self.board
+        runner = b.performance.runner
+        by_id = {slot.slot_id: (i, slot) for i, slot in enumerate(b.store.get_slots())}
+        sheet = b.store.sequence()
+        wanted = {c.cue_id for c in sheet}
+        for row in self.cue_list.get_children():
+            if row not in wanted:
+                self.cue_list.delete(row)
+        for order, cue in enumerate(sheet):
+            pair = by_id.get(cue.slot_id)
+            title = pair[1].display_label(pair[0]) if pair and pair[1].is_assigned() else "音源なし"
+            state = runner.states.get(cue.cue_id, "待機")
+            if cue.cue_id == runner.current:
+                state = "次 · " + state
+            values = (f"{order + 1:02}", " / ".join(x for x in (cue.scene, cue.line) if x), title, state)
+            if self.cue_list.exists(cue.cue_id):
+                self.cue_list.item(cue.cue_id, values=values)
+                self.cue_list.move(cue.cue_id, "", order)
+            else:
+                self.cue_list.insert("", "end", iid=cue.cue_id, values=values)
+        if runner.current != self.last_cue and runner.current in wanted:
+            self.cue_list.see(runner.current)
+        self.last_cue = runner.current
 
     def click(self, event):
         if self.list.identify_region(event.x, event.y) in ("tree", "cell"):
@@ -42,6 +126,7 @@ class LiveSlots:
 
     def refresh(self, indices):
         b = self.board
+        self.indices = list(indices)
         editing = b.performance.mode == "準備"
         if editing:
             if self.frame.winfo_manager():
@@ -53,6 +138,14 @@ class LiveSlots:
             self.frame.pack(fill="both", expand=True, pady=(6, 0))
         slots = b.store.get_slots()
         assigned = [i for i in indices if slots[i].is_assigned()]
+        pages = max(1, (len(assigned) + self.page_size - 1) // self.page_size)
+        self.page = max(0, min(self.page, pages - 1))
+        self.pad_indices = assigned[self.page * self.page_size:(self.page + 1) * self.page_size]
+        self.page_label.configure(text=f"{self.page + 1} / {pages} ページ")
+        self.prev_page.configure(state="normal" if self.page else "disabled")
+        self.next_page.configure(state="normal" if self.page + 1 < pages else "disabled")
+        for button in self.pad_buttons:
+            button.configure(text="空き", state="disabled")
         entries = {str(i) for i in assigned}
         for row in self.list.get_children():
             if row not in entries:
@@ -80,9 +173,14 @@ class LiveSlots:
                 " → ".join(t for t in (slot.description, slot.end_description) if t),
                 status,
             )
+            if i in self.pad_indices:
+                pad = self.pad_buttons[self.pad_indices.index(i)]
+                pad.configure(text=f"{i + 1:02} {title}\n{status}", state="normal")
             iid = str(i)
             if self.list.exists(iid):
                 self.list.item(iid, values=values)
                 self.list.move(iid, "", order)
             else:
                 self.list.insert("", "end", iid=iid, values=values)
+
+        self.refresh_cues()
