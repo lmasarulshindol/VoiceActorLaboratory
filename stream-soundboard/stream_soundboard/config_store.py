@@ -16,6 +16,7 @@ from stream_soundboard.edit_history import EditHistory
 from stream_soundboard.cues import Cue, new_id
 from stream_soundboard.persistence import atomic_bytes, read_object, write_json
 from stream_soundboard.audio_dsp import DynamicsSettings
+from stream_soundboard.mic_effects import MicEffectsSettings
 from stream_soundboard.voice_changer import clamp_semitones, normalize_voice_mode
 
 
@@ -107,6 +108,7 @@ class SoundboardState:
     window_size: list[int] = field(default_factory=list)
     channels: int = 1
     dynamics: DynamicsSettings = field(default_factory=DynamicsSettings)
+    mic_effects: MicEffectsSettings = field(default_factory=MicEffectsSettings)
     limiter_ceiling: float | None = 1.0
     confirm_before_play: bool = True  # 再生前確認ダイアログ
     bgm_repeat: bool = True  # BGMは繰り返す
@@ -298,6 +300,7 @@ class ConfigStore:
                              and -24 <= raw["loudness_target"] <= -14 else None),
             channels=2 if raw.get("channels") == 2 else 1,
             dynamics=DynamicsSettings.from_dict(raw.get("dynamics")),
+            mic_effects=MicEffectsSettings.from_dict(raw.get("mic_effects")),
             limiter_ceiling=(None if raw.get("limiter_ceiling", 1.0) is None
                              else max(0.1, _clamp_volume(raw.get("limiter_ceiling", 1.0)))),
             confirm_before_play=confirm_before_play,
@@ -351,6 +354,7 @@ class ConfigStore:
             "mix_enabled": self.state.mix_enabled,
             "channels": self.state.channels,
             "dynamics": asdict(self.state.dynamics),
+            "mic_effects": asdict(self.state.mic_effects),
             "limiter_ceiling": self.state.limiter_ceiling,
             "confirm_before_play": self.state.confirm_before_play,
             "bgm_repeat": self.state.bgm_repeat,

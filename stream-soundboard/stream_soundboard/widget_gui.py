@@ -175,6 +175,7 @@ class StreamSoundboardWidget:
         self.library.bind_drop()
         self._menubar.add_command(label="音声処理", command=lambda: show_audio_settings(self))
         self.mixer.dynamics.settings = self.store.state.dynamics
+        self.mixer.mic_effects.settings = self.store.state.mic_effects
         self._refresh_listener_combo()
         self._refresh_buttons()
         self._apply_always_on_top()

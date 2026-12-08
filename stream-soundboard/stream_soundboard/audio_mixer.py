@@ -15,6 +15,7 @@ import numpy as np
 from stream_soundboard.audio_dsp import Dynamics, Limiter, Meters, peak
 from stream_soundboard.voice_changer import VoiceChanger
 from stream_soundboard.monitor_buffer import MonitorBuffer
+from stream_soundboard.mic_effects import MicEffects
 
 
 class AudioMixerError(Exception):
@@ -81,6 +82,7 @@ class AudioMixer:
         self._se_volume = 1.0
         self._mic_muted = False
         self._voice = VoiceChanger(sample_rate=self.sample_rate)
+        self.mic_effects = MicEffects(self.sample_rate)
 
         self._lock = threading.RLock()
         self._playbacks: dict[int, _Playback] = {}
@@ -235,6 +237,7 @@ class AudioMixer:
         requested = self.channels
         for count in ((2, 1) if requested == 2 else (requested,)):
             self.channels = count
+            self.mic_effects = MicEffects(self.sample_rate, self.mic_effects.settings)
             self._monitor_buffer = self._new_monitor_buffer()
             stream = None
             try:
@@ -637,7 +640,8 @@ class AudioMixer:
         elif mic.ndim != 2:
             raise AudioMixerError(f"不正な mic_block: ndim={mic.ndim}")
 
-        return self._voice.process(self._match_channels(mic))
+        mic = self._match_channels(mic)
+        return self._voice.process(self.mic_effects.process(mic))
 
     def _mix_block(self, mic_block: np.ndarray) -> np.ndarray:
         """Offline/test entry; prepare microphone before entering the mix lock."""

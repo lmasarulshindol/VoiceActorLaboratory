@@ -237,3 +237,83 @@ def test_loudness_cache_is_opt_in_and_keeps_original_file(tmp_path):
         assert path.read_bytes() == before
     finally:
         cache.close()
+
+
+def test_mic_effects_disabled_and_bypass_is_exact():
+    from stream_soundboard.mic_effects import MicEffects
+    x = np.arange(64, dtype=np.float32).reshape(-1, 1)/100
+    assert MicEffects(48000).process(x) is x
+
+
+def test_mic_eq_changes_low_and_high_bands():
+    from stream_soundboard.mic_effects import MicEffects, MicEffectsSettings
+    t = np.arange(48000)/48000
+    settings = MicEffectsSettings(eq=True, low_db=6, high_db=-6)
+    for hz, low, high in ((40, 1.7, 2.2), (12000, .45, .65)):
+        tone = (.1*np.sin(2*np.pi*hz*t)).astype("float32")
+        fx = MicEffects(48000, settings)
+        y = np.concatenate([fx.process(x) for x in np.array_split(tone, 48)])
+        ratio = np.sqrt(np.mean(y[5000:]**2)/np.mean(tone[5000:]**2))
+        assert low < ratio < high
+
+
+def test_mic_noise_learns_quiet_but_preserves_loud_signal():
+    from stream_soundboard.mic_effects import MicEffects, MicEffectsSettings
+    rng = np.random.default_rng(43)
+    fx = MicEffects(48000, MicEffectsSettings(noise=True, noise_reduction=12))
+    quiet = rng.normal(0, .001, (480, 1)).astype("float32")
+    for _ in range(80):
+        y = fx.process(quiet)
+    assert np.sqrt(np.mean(y*y)) < .5*np.sqrt(np.mean(quiet*quiet))
+    loud = quiet*100
+    for _ in range(15):
+        y = fx.process(loud)
+    assert np.sqrt(np.mean(y*y)) > .95*np.sqrt(np.mean(loud*loud))
+
+
+def test_mic_deesser_reduces_high_tone_but_not_low_tone():
+    from stream_soundboard.mic_effects import MicEffects, MicEffectsSettings
+    t = np.arange(48000)/48000
+    for hz, low, high in ((300, .98, 1.02), (9000, .25, .8)):
+        x = (.3*np.sin(2*np.pi*hz*t)).astype("float32")
+        fx = MicEffects(48000, MicEffectsSettings(deess=True, deess_reduction=9))
+        y = np.concatenate([fx.process(block) for block in np.array_split(x, 48)])
+        ratio = np.sqrt(np.mean(y[5000:]**2)/np.mean(x[5000:]**2))
+        assert low < ratio < high
+
+
+def test_mic_effects_do_not_change_application_audio_or_mute():
+    from stream_soundboard.audio_mixer import AudioMixer
+    from stream_soundboard.mic_effects import MicEffectsSettings
+    m = AudioMixer()
+    m.mic_effects.settings = MicEffectsSettings(eq=True, low_db=12, noise=True, deess=True)
+    m.set_mic_muted(True)
+    source = np.full((1024, 1), .1, dtype=np.float32)
+    m.play(source, loop=True)
+    mixed = m._mix_block(source)
+    np.testing.assert_allclose(mixed, source, atol=1e-6)
+    np.testing.assert_allclose(m._last_monitor_block, source, atol=1e-6)
+
+
+def test_mic_effects_settings_roundtrip_and_invalid_values(tmp_path):
+    from stream_soundboard.config_store import ConfigStore
+    from stream_soundboard.mic_effects import MicEffectsSettings
+    config = ConfigStore(tmp_path/"config.json")
+    config.load()
+    config.state.mic_effects = MicEffectsSettings(eq=True, low_db=4)
+    config.save()
+    reopened = ConfigStore(config.path)
+    reopened.load()
+    assert reopened.state.mic_effects == config.state.mic_effects
+    invalid = MicEffectsSettings.from_dict({"eq":"yes", "low_db":99, "high_db":"nan"})
+    assert invalid.eq is False and invalid.low_db == 12 and invalid.high_db == 0
+
+
+def test_mic_effects_stereo_and_variable_block_sizes():
+    from stream_soundboard.mic_effects import MicEffects, MicEffectsSettings
+    fx = MicEffects(48000, MicEffectsSettings(eq=True, mid_db=3, noise=True, deess=True))
+    rng = np.random.default_rng(3)
+    for size in (128, 256, 512, 1024, 2048, 128):
+        x = rng.normal(0, .02, (size, 2)).astype("float32")
+        y = fx.process(x)
+        assert y.shape == x.shape and y.dtype == np.float32 and np.isfinite(y).all()

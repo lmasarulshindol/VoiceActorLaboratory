@@ -6,6 +6,7 @@ from dataclasses import asdict
 from tkinter import ttk
 
 from .audio_dsp import DYNAMICS_RANGES, DynamicsSettings
+from .mic_effects_ui import show_mic_effects
 
 
 def show_audio_settings(board):
@@ -80,6 +81,7 @@ def show_audio_settings(board):
                 board._refresh_buttons()
                 board._set_status("音源ラウドネス変更。事前読込を実行してください")
         win.destroy()
+    ttk.Button(form, text="マイク音質…", command=lambda: show_mic_effects(board, win)).grid(row=17, column=0)
     ttk.Button(form, text="適用", command=apply).grid(row=17, column=2)
     ttk.Button(form, text="閉じる", command=win.destroy).grid(row=17, column=1)
 
