@@ -1,0 +1,25 @@
+# Phase 6: CPU AI voice lab (experimental)
+
+Four candidates, one source recording, separate output WAVs and JSON. This is an offline comparison harness, not a live integration or a claim that models have been installed or validated. Phase 5 is unchanged.
+
+| Engine | Path | Requirements |
+|---|---|---|
+| Beatrice | User-installed official VST3 via optional pedalboard host, or compatible local /test REST host | License/model permission; model configuration in host/plugin |
+| LLVC | Official infer.py streaming simulation | Trusted checkout, CPU torch/torchaudio, checkpoint and config |
+| MeanVC2 | Official runtime/run_rt.py CPU 40ms file mode | Trusted checkout, upstream checkpoints, consented target WAV |
+| RVC | w-okada compatible loopback /test PCM16 REST | CPU-capable local edition, selected model, correct rate and buffer |
+
+Upstream references: https://prj-beatrice.com/ ; https://github.com/KoeAI/LLVC ; https://github.com/ASLP-lab/MeanVC2 ; https://github.com/w-okada/voice-changer/blob/master/server/restapi/MMVC_Rest_VoiceChanger.py .
+Beatrice is not assumed MIT. The VST3 host is optional and its own licensing must be checked before distribution. LLVC code is MIT, MeanVC2 code Apache-2.0; each weight and reference has separate permissions. Do not redistribute engine binaries, model weights, or voices without checking terms. Only use trusted checkpoints and authorized voice models. Some torch checkpoints execute code on load. Keep engine environments separate; no automatic download.
+
+## Windows CPU experiment
+
+Prepare each engine according to its upstream documentation; explicitly configure CPU mode in the external host. Use trusted official distributions. For VST3 trial, optionally install pedalboard in an isolated lab environment; configure plugin parameters/model as supported by the installed version, or use a compatible loopback host. No guarantee of VST3 model loading or automation compatibility until tested. REST protocol is verified from master source, not every w-okada release; set server input/output rates equal to the config and select the engine/model yourself. Use a fresh session per engine. Never expose a server to LAN or internet. No TLS bypass, proxy or redirect; only literal loopback HTTP.
+Copy the JSON example outside the repo, edit paths, enable installed engines. Use a 15–30 second consented speech recording with low/high voices, whispers, sibilants and pauses. For LLVC use Python 3.11 per upstream; MeanVC2 uses its own environment and official model setup. CPU environment variables are applied to file runners, MeanVC2 explicitly requests CPU, RVC/Beatrice CPU selection is external. No CUDA requirement is introduced into StreamSoundboard.
+
+```powershell
+cd stream-soundboard
+py -3 tools/compare_ai_voice.py --source C:/AI/source.wav --config C:/AI/lab.json --output C:/AI/results
+```
+
+The script keeps source unchanged, writes distinct WAVs and report.json. Disabled/unconfigured engines are reported not_configured; failed engines are isolated. Exit 1 unless all four yield non-silent finite audio. Even then status is converted_unverified, not proof of correct speaker or conversion quality. REST chunk p95 includes local transport; file wall RTF includes process start/model load and is not live RTF or latency. Compare loudness, articulation, prosody, noise, quality, memory, CPU and true streaming latency separately. The host may generate leading silence or require a specific buffer; validate waveform duration and listening. No engine can be selected in the main mixer yet. Next stage is a persistent worker, bounded buffers, stale-result rejection, mic-only routing, explicit mute-on-failure and a rehearsal-only switch. Do not deploy to live broadcast before real-engine validation.

@@ -1,0 +1,32 @@
+{
+  "beatrice": {
+    "enabled": false,
+    "transport": "vst3",
+    "plugin": "C:/path/Beatrice.vst3",
+    "parameters": {},
+    "model_label": "licensed model"
+  },
+  "llvc": {
+    "enabled": false,
+    "repo": "C:/AI/LLVC",
+    "python": "C:/AI/LLVC/.venv/Scripts/python.exe",
+    "checkpoint": "C:/AI/LLVC/model.pth",
+    "config": "C:/AI/LLVC/config.json",
+    "model_label": "licensed checkpoint"
+  },
+  "meanvc2": {
+    "enabled": false,
+    "repo": "C:/AI/MeanVC2",
+    "python": "C:/AI/MeanVC2/.venv/Scripts/python.exe",
+    "target_wav": "C:/AI/reference.wav",
+    "model_label": "consented reference"
+  },
+  "rvc": {
+    "enabled": false,
+    "transport": "rest",
+    "url": "http://127.0.0.1:18888/test",
+    "rate": 48000,
+    "block_frames": 4800,
+    "model_label": "licensed RVC model"
+  }
+}
