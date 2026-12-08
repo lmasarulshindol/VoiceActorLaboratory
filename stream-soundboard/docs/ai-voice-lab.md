@@ -23,3 +23,14 @@ py -3 tools/compare_ai_voice.py --source C:/AI/source.wav --config C:/AI/lab.jso
 ```
 
 The script keeps source unchanged, writes distinct WAVs and report.json. Disabled/unconfigured engines are reported not_configured; failed engines are isolated. Exit 1 unless all four yield non-silent finite audio. Even then status is converted_unverified, not proof of correct speaker or conversion quality. REST chunk p95 includes local transport; file wall RTF includes process start/model load and is not live RTF or latency. Compare loudness, articulation, prosody, noise, quality, memory, CPU and true streaming latency separately. The host may generate leading silence or require a specific buffer; validate waveform duration and listening. No engine can be selected in the main mixer yet. Next stage is a persistent worker, bounded buffers, stale-result rejection, mic-only routing, explicit mute-on-failure and a rehearsal-only switch. Do not deploy to live broadcast before real-engine validation.
+
+
+## Preflight and asynchronous conversion prototype
+
+```powershell
+py -3 tools/check_ai_voice.py --config C:/AI/lab.json
+```
+
+Checks local paths without loading executable model files or opening an audio device. "paths_ready_unverified" only confirms paths/configuration, not an installed working model. MeanVC2's official initialization.py --task train_40ms downloads VC/ASR/vocoder and WavLM; its instructions require separately obtaining wavlm_large_finetune.pth from the linked Google Drive. Full Windows binaries require roughly 4 GB free disk according to upstream. LLVC's README describes the pretrained checkpoint and streaming simulation -s; the official repository was inaccessible via the authenticated connector during this iteration, so no checkpoint was downloaded. Beatrice's VST3/voice model terms must be checked independently; RVC REST endpoint is version dependent.
+
+A separate VoiceWorker prototype uses bounded input/output queues and a worker thread, exact blocks, fail-closed silence on starvation or fault, explicit counters and a latched backlog fault. It is NOT connected to live mixer or to an actual AI model yet. A localhost HTTP integration test exercises the REST protocol with a deterministic test server, not an AI engine. File-only adapters remain separate. A persistent streaming adapter for variable-length MeanVC2 chunks and LLVC state is still required. No actual AI conversion or live latency is claimed.

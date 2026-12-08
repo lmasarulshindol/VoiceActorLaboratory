@@ -61,3 +61,45 @@ def test_silent_output_is_failure(tmp_path):
     with patch.object(lab, "convert", side_effect=fake):
         report = lab.compare(source, {"beatrice":{"enabled":True}}, tmp_path/"out")
     assert report["engines"]["beatrice"]["status"] == "failed"
+
+
+def test_preflight_reports_meanvc2_separate_weights(tmp_path):
+    import check_ai_voice as check
+    python = tmp_path/"python.exe"
+    python.touch()
+    report = check.preflight({"meanvc2":{"enabled":True,"python":str(python),"repo":str(tmp_path)}})
+    assert report["meanvc2"]["status"]=="missing_requirements"
+    assert any("wavlm_large_finetune.pth" in p for p in report["meanvc2"]["missing"])
+    assert report["rvc"]["status"]=="not_configured"
+
+
+def test_rest_protocol_over_actual_local_http(tmp_path):
+    import base64
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    class FakeEngine(BaseHTTPRequestHandler):
+        def do_POST(self):
+            req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            pcm = np.frombuffer(base64.b64decode(req["buffer"]), dtype="<i2")
+            data = json.dumps({"timestamp":req["timestamp"],
+                     "changedVoiceBase64":base64.b64encode((-pcm).astype("<i2").tobytes()).decode()}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type","application/json")
+            self.send_header("Content-Length",str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        def log_message(self, *args):
+            pass
+    server = ThreadingHTTPServer(("127.0.0.1",0), FakeEngine)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        x = np.linspace(-.2,.2,257,dtype=np.float32)
+        cfg = {"url":f"http://127.0.0.1:{server.server_port}/test","block_frames":128}
+        y,times = lab.local_rest(x,16000,cfg)
+        assert len(times)==3 and len(y)==len(x)
+        np.testing.assert_allclose(y,-x,atol=4e-5)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
