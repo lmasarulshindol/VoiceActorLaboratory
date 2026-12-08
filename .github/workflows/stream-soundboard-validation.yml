@@ -21,6 +21,15 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install -r requirements.txt
+      - name: Validate AI setup plan (no downloads)
+        if: ${{ hashFiles('stream-soundboard/tools/setup_ai_voice.ps1') != '' }}
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP ('ai-plan-' + [guid]::NewGuid())
+          $plan = & .\tools\setup_ai_voice.ps1 -Root $root -PlanOnly | ConvertFrom-Json
+          if ($plan.engines.Count -ne 4 -or $plan.model_download -or (Test-Path $root)) { throw 'Plan must be read-only and list 4 engines' }
+          $single = & .\tools\setup_ai_voice.ps1 -Root $root -Engine LLVC -PlanOnly -DownloadModels | ConvertFrom-Json
+          if ($single.engines.Count -ne 1 -or $single.engines[0] -ne 'LLVC' -or !$single.model_download -or (Test-Path $root)) { throw 'Selected-engine plan invalid' }
+
       - run: python -m pytest --cov=stream_soundboard --cov-report=term-missing -v -ra
       - name: Phase 5 offline audio timing and soak
         run: python tools/measure_phase5.py --minutes 60 --seconds 3 --output phase5-audio.json
