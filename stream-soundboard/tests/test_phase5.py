@@ -117,3 +117,60 @@ def test_view_preference_saved_without_switching_performance_mode(widget):
     reopened = ConfigStore(widget.store.path)
     reopened.load()
     assert reopened.state.live_view == "キュー"
+
+
+
+def test_mixer_view_reuses_controls_and_meter_snapshot(widget, monkeypatch):
+    b = widget
+    view = b.mixer_view
+    seen = []
+    monkeypatch.setattr(b.performance, "panic_stop", lambda: seen.append("stop"))
+    view.open()
+    first = view.window
+    view.open()
+    assert view.window is first
+    view.mute.invoke()
+    assert b._mic_mute_var.get()
+    b.mixer.set_mic_muted.assert_called_with(True)
+    b._bgm_vol_var.set(42)
+    b._on_bgm_volume()
+    assert view.sliders["BGM"].get() == 42
+    b.mixer.set_bgm_volume.assert_called_with(0.42)
+    b.performance.bars["MIX"]["value"] = 37
+    b.performance.meter_labels["MIX"].configure(text="MIX -23 / -5 dB CLIP")
+    view.refresh()
+    assert float(view.bars["MIX"]["value"]) == 37
+    assert "CLIP" in view.labels["MIX"].cget("text")
+    view.panic.invoke()
+    assert view.emergency() == "break"
+    assert seen == ["stop", "stop"]
+    view.close()
+    assert view.window is None
+    view.open()
+    assert view.window is not first
+
+
+def test_play_owns_writable_samples():
+    mixer = AudioMixer()
+    source = np.full(4, 0.25, dtype=np.float32)
+    mixer.play(source)
+    source.fill(0)
+    np.testing.assert_allclose(mixer._mix_block(np.zeros(4)).ravel(), 0.25)
+
+
+def test_callback_prepares_voice_outside_mix_lock_and_honors_stop(monkeypatch):
+    mixer = AudioMixer()
+    mixer.play(np.ones(4, dtype=np.float32))
+    prepare = mixer._prepare_mic
+    def before_mix(data):
+        # A stop during microphone preprocessing must take effect in this block.
+        from threading import Thread
+        thread = Thread(target=mixer.stop_all_playback, daemon=True)
+        thread.start()
+        thread.join(timeout=1)
+        assert not thread.is_alive()
+        return prepare(data)
+    monkeypatch.setattr(mixer, "_prepare_mic", before_mix)
+    out = np.empty((4, 1), dtype=np.float32)
+    mixer._stream_callback(np.zeros((4, 1), dtype=np.float32), out, 4, None, None)
+    assert not out.any()
