@@ -174,3 +174,66 @@ def test_callback_prepares_voice_outside_mix_lock_and_honors_stop(monkeypatch):
     out = np.empty((4, 1), dtype=np.float32)
     mixer._stream_callback(np.zeros((4, 1), dtype=np.float32), out, 4, None, None)
     assert not out.any()
+
+
+
+def test_quality_resample_rejects_above_nyquist():
+    from stream_soundboard.sample_loader import _quality_resample
+    t = np.arange(48000) / 48000
+    tone = np.sin(2*np.pi*1000*t).astype("float32")
+    high = np.sin(2*np.pi*14000*t).astype("float32")
+    low_out = _quality_resample(tone, 48000, 16000)[100:-100]
+    high_out = _quality_resample(high, 48000, 16000)[100:-100]
+    assert np.sqrt(np.mean(low_out**2)) > .65
+    assert np.sqrt(np.mean(high_out**2)) < .005
+
+
+def test_stream_resample_matches_whole_file(tmp_path):
+    import tempfile
+    import soundfile as sf
+    from stream_soundboard.sample_loader import _stream_resampled, _quality_resample
+    rng = np.random.default_rng(123)
+    data = rng.normal(0, .1, (22051, 2)).astype("float32")
+    path = tmp_path / "resample.wav"
+    sf.write(path, data, 44100, subtype="FLOAT")
+    with sf.SoundFile(path) as source, tempfile.TemporaryFile() as pcm:
+        n = _stream_resampled(source, 48000, 2, pcm, chunk=701)
+        pcm.seek(0)
+        actual = np.frombuffer(pcm.read(), dtype="float32").reshape(n, 2)
+    expected = _quality_resample(data, 44100, 48000)
+    np.testing.assert_allclose(actual, expected, atol=2e-6)
+
+
+def test_loudness_target_and_sample_peak_limit():
+    from stream_soundboard.loudness import measure, normalize
+    t = np.arange(48000) / 48000
+    tone = (.08*np.sin(2*np.pi*1000*t)).astype("float32")
+    result = normalize(tone, 48000, -18)
+    assert abs(measure(result, 48000)[0] + 18) < .1
+    transient = tone.copy()
+    transient[4000] = 1.0
+    limited = normalize(transient, 48000, -14)
+    assert np.max(np.abs(limited)) <= 10**(-1/20) + 1e-6
+    silence = np.zeros(100, dtype="float32")
+    np.testing.assert_array_equal(normalize(silence, 48000), silence)
+
+
+def test_loudness_cache_is_opt_in_and_keeps_original_file(tmp_path):
+    import soundfile as sf
+    from stream_soundboard.audio_cache import AudioCache
+    from stream_soundboard.loudness import measure
+    t = np.arange(48000) / 48000
+    samples = (.08*np.sin(2*np.pi*1000*t)).astype("float32")
+    path = tmp_path / "tone.wav"
+    sf.write(path, samples, 48000, subtype="FLOAT")
+    before = path.read_bytes()
+    cache = AudioCache()
+    try:
+        raw = cache.request(cache.key(path, 48000, 1)).result(10)
+        tuned = cache.request(cache.key(path, 48000, 1, -18)).result(10)
+        np.testing.assert_array_equal(raw, samples)
+        assert abs(measure(tuned, 48000)[0] + 18) < .1
+        assert not tuned.flags.writeable
+        assert path.read_bytes() == before
+    finally:
+        cache.close()

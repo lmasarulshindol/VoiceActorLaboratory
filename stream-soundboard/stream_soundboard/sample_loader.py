@@ -7,6 +7,7 @@ MP3 等で soundfile が失敗した場合は ffmpeg（あれば）で pcm_f32le
 
 from __future__ import annotations
 
+import math
 import shutil
 import subprocess
 import tempfile
@@ -14,6 +15,8 @@ from pathlib import Path
 from typing import Union
 
 import numpy as np
+from scipy.signal import resample_poly
+from .loudness import normalize
 
 PathLike = Union[str, Path]
 
@@ -54,6 +57,48 @@ def _linear_resample(data: np.ndarray, src_sr: int, dst_sr: int) -> np.ndarray:
     for c in range(channels):
         out[:, c] = np.interp(x_dst, x_src, src[:, c]).astype(np.float32)
     return out
+
+
+def _quality_resample(data, src_sr, dst_sr):
+    """Band-limited polyphase FIR; retain the historical rounded frame count."""
+    if src_sr == dst_sr or not data.size:
+        return data.astype(np.float32, copy=False)
+    divisor = math.gcd(src_sr, dst_sr)
+    up, down = dst_sr // divisor, src_sr // divisor
+    n = max(1, round(len(data) * dst_sr / src_sr))
+    return resample_poly(data, up, down, axis=0, window=("kaiser", 8.6))[:n].astype(np.float32, copy=False)
+
+
+def _stream_resampled(source, rate, channels, pcm, chunk=65536):
+    """Write output chunks with FIR overlap and phase aligned to source frame zero."""
+    length = len(source)
+    if not length:
+        raise SampleLoaderError("音源が空です")
+    src = source.samplerate
+    total = max(1, round(length * rate / src))
+    divisor = math.gcd(src, rate)
+    up, down = rate // divisor, src // divisor
+    # scipy's default FIR half length is 10*max(up,down).
+    halo = math.ceil(10 * max(up, down) / up) + 2
+    for start in range(0, total, chunk):
+        end = min(total, start + chunk)
+        if src == rate:
+            source.seek(start)
+            segment = source.read(end-start, dtype="float32", always_2d=True)
+            block = _convert_channels(segment, channels).reshape(-1, channels)
+        else:
+            left = max(0, (start * down // up - halo) // down * down)
+            right = min(length, math.ceil(end * down / up) + halo)
+            source.seek(left)
+            segment = source.read(right-left, dtype="float32", always_2d=True)
+            segment = _convert_channels(segment, channels).reshape(-1, channels)
+            filtered = resample_poly(segment, up, down, axis=0, window=("kaiser", 8.6))
+            offset = start - left * up // down
+            block = filtered[offset:offset + end-start]
+        if len(block) != end-start:
+            raise SampleLoaderError("リサンプルの出力長が不正です")
+        pcm.write(block.astype("float32", copy=False).tobytes())
+    return total
 
 
 def _convert_channels(data: np.ndarray, target_channels: int) -> np.ndarray:
@@ -192,7 +237,7 @@ def _load_with_ffmpeg(path: Path) -> tuple[np.ndarray, int]:
     return data.astype(np.float32, copy=False), sample_rate
 
 
-def load_prepared(path: Path, rate: int, channels: int) -> np.ndarray:
+def load_prepared(path: Path, rate: int, channels: int, loudness_target=None) -> np.ndarray:
     """Decode long/unknown media to a temporary mapping, keeping heap use bounded."""
     import soundfile as sf
     try:
@@ -215,19 +260,12 @@ def load_prepared(path: Path, rate: int, channels: int) -> np.ndarray:
         else:
             # libsndfile-only installations also support long WAV/FLAC files.
             with sf.SoundFile(str(path)) as source, tempfile.TemporaryFile() as pcm:
-                total = max(1, round(len(source) * rate / source.samplerate))
-                for start in range(0, total, 65536):
-                    positions = np.arange(start, min(start + 65536, total)) * ((len(source)-1) / max(1, total-1))
-                    offset = int(positions[0])
-                    source.seek(offset)
-                    segment = source.read(int(positions[-1])-offset+2, dtype="float32", always_2d=True)
-                    segment = _convert_channels(segment, channels).reshape(-1, channels)
-                    x = np.arange(len(segment))
-                    block = np.column_stack([np.interp(positions-offset, x, column) for column in segment.T])
-                    pcm.write(block.astype("float32").tobytes())
+                total = _stream_resampled(source, rate, channels, pcm)
                 result = np.memmap(pcm, dtype="float32", mode="r", shape=(total, channels))
     if not result.size:
         raise SampleLoaderError("音源が空です")
+    if loudness_target is not None:
+        result = normalize(result, rate, loudness_target)
     result.flags.writeable = False
     return result
 
@@ -283,7 +321,7 @@ def load_audio(
     assert data is not None and sr is not None
 
     data = _convert_channels(data, target_channels)
-    data = _linear_resample(data, sr, target_sr)
+    data = _quality_resample(data, sr, target_sr)
 
     # モノラルは (N,)、マルチは (N, C) を保証
     if target_channels == 1 and data.ndim == 2 and data.shape[1] == 1:

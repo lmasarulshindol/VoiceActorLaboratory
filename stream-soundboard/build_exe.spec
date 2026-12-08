@@ -38,7 +38,6 @@ a = Analysis(
         "pytest_cov",
         "numba",
         "llvmlite",
-        "scipy",
         "matplotlib",
         "pandas",
         "IPython",

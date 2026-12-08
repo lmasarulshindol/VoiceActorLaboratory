@@ -42,8 +42,16 @@ def show_audio_settings(board):
                  width=26).grid(row=12, column=1, columnspan=2, sticky="ew")
     ttk.Label(form, text="48 kHzでの処理単位。実際の遅延は機器に依存。\n変更時は再接続し、再生を停止します。既定1024。").grid(
         row=13, column=0, columnspan=3, sticky="w")
+    loudness_choices = {"OFF（元の音量）": None, **{f"{n} LUFS": n for n in (-24, -21, -18, -16, -14)}}
+    loudness = tk.StringVar(master=win, value=next((k for k, v in loudness_choices.items()
+        if v == board.store.state.loudness_target), "OFF（元の音量）"))
+    ttk.Label(form, text="音源ラウドネス").grid(row=14, column=0, sticky="w")
+    ttk.Combobox(form, textvariable=loudness, values=list(loudness_choices),
+                 state="readonly").grid(row=14, column=1, columnspan=2, sticky="ew")
+    ttk.Label(form, text="BGM・SEに適用（ミキサー経由のみ）。変更後は事前読込。").grid(
+        row=15, column=0, columnspan=3, sticky="w")
     error = ttk.Label(form)
-    error.grid(row=14, column=0, columnspan=3)
+    error.grid(row=16, column=0, columnspan=3)
     def apply():
         try:
             for name, low, high in DYNAMICS_RANGES:
@@ -55,7 +63,12 @@ def show_audio_settings(board):
         if board.performance.mode == "準備":
             state = board.store.state
             blocksize = labels[buffer.get()]
+            target = loudness_choices[loudness.get()]
+            loudness_changed = state.loudness_target != target
             changed = state.channels != channels.get() or state.blocksize != blocksize
+            if loudness_changed:
+                board.performance.panic_stop()
+            state.loudness_target = target
             state.dynamics = DynamicsSettings.from_dict({k: v.get() for k, v in values.items()})
             board.mixer.dynamics.settings = state.dynamics
             state.channels = channels.get()
@@ -63,7 +76,10 @@ def show_audio_settings(board):
             board.store.save()
             if changed and board.mixer.is_running():
                 board.performance.reconnect()
+            if loudness_changed:
+                board._refresh_buttons()
+                board._set_status("音源ラウドネス変更。事前読込を実行してください")
         win.destroy()
-    ttk.Button(form, text="適用", command=apply).grid(row=15, column=2)
-    ttk.Button(form, text="閉じる", command=win.destroy).grid(row=15, column=1)
+    ttk.Button(form, text="適用", command=apply).grid(row=17, column=2)
+    ttk.Button(form, text="閉じる", command=win.destroy).grid(row=17, column=1)
 
