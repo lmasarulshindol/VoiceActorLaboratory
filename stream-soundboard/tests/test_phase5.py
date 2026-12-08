@@ -317,3 +317,64 @@ def test_mic_effects_stereo_and_variable_block_sizes():
         x = rng.normal(0, .02, (size, 2)).astype("float32")
         y = fx.process(x)
         assert y.shape == x.shape and y.dtype == np.float32 and np.isfinite(y).all()
+
+
+def test_mic_effects_dialog_apply_validation_reset_and_lock(widget):
+    import tkinter as tk
+    from tkinter import ttk
+    from stream_soundboard.mic_effects import MicEffectsSettings
+    from stream_soundboard.mic_effects_ui import show_mic_effects
+    from stream_soundboard.config_store import ConfigStore
+    b = widget
+    parent = tk.Toplevel(b.root)
+    try:
+        win = show_mic_effects(b, parent)
+        def descendants(w):
+            for child in w.winfo_children():
+                yield child
+                yield from descendants(child)
+        widgets = list(descendants(win))
+        buttons = {w.cget("text"): w for w in widgets if isinstance(w, ttk.Button)}
+        checks = {w.cget("text"): w for w in widgets if isinstance(w, ttk.Checkbutton)}
+        spins = [w for w in widgets if isinstance(w, ttk.Spinbox)]
+        def put(spin, value):
+            spin.delete(0, "end")
+            spin.insert(0, value)
+        checks["3バンドEQ"].invoke()
+        put(spins[0], "99")
+        buttons["適用"].invoke()
+        assert win.winfo_exists() and not b.store.state.mic_effects.eq
+        put(spins[0], "5")
+        buttons["適用"].invoke()
+        assert not win.winfo_exists()
+        assert b.store.state.mic_effects.eq and b.store.state.mic_effects.low_db == 5
+        assert b.mixer.mic_effects.settings == b.store.state.mic_effects
+        reopened = ConfigStore(b.store.path)
+        reopened.load()
+        assert reopened.state.mic_effects == b.store.state.mic_effects
+        win = show_mic_effects(b, parent)
+        buttons = {w.cget("text"): w for w in descendants(win) if isinstance(w, ttk.Button)}
+        buttons["初期値"].invoke()
+        buttons["適用"].invoke()
+        assert b.store.state.mic_effects == MicEffectsSettings()
+        b.performance.change_mode("リハーサル")
+        assert show_mic_effects(b, parent) is None
+    finally:
+        if parent.winfo_exists():
+            parent.grab_release()
+            parent.destroy()
+
+
+def test_monitor_callback_stereo_upmix_and_overflow_counter():
+    from stream_soundboard.audio_mixer import AudioMixer
+    mixer = AudioMixer(sample_rate=48000, channels=1, blocksize=128)
+    mixer._monitor_stream = object()
+    capacity = mixer._monitor_buffer.capacity
+    mixer._push_monitor(np.full((capacity+3, 1), .25, dtype=np.float32))
+    assert mixer.monitor_dropped_frames == 3
+    out = np.zeros((128, 2), dtype=np.float32)
+    mixer._monitor_callback(out, 128, None, None)
+    np.testing.assert_allclose(out, .25)
+    mixer.stop_all_playback()
+    mixer._monitor_callback(out, 128, None, None)
+    assert not out.any()
