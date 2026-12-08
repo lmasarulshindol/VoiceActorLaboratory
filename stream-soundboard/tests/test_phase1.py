@@ -27,6 +27,28 @@ def test_UX_004_FUNC_003_meter_and_linked_limiter():
     assert not m.read_levels()["MIX"].clipped
 
 
+def test_prep_mixes_bgm_and_se_onto_mic(widget):
+    assert widget.performance.mode == "準備"
+    assert widget.performance.send_test.get() is True
+    widget.store.state.mix_enabled = True
+    widget.mixer.set_send_app.reset_mock()
+    widget.performance.apply_send_route()
+    widget.mixer.set_send_app.assert_called_with(True)
+    widget.performance.refresh()
+    assert "マイクに合成" in widget.performance.route.get()
+    widget.performance.send_test.set(False)
+    widget.performance.apply_send_route()
+    widget.mixer.set_send_app.assert_called_with(False)
+    widget.performance.refresh()
+    assert "自己モニター試聴" in widget.performance.route.get()
+    widget.performance.change_mode("リハーサル")
+    widget.mixer.set_send_app.assert_called_with(False)
+    widget.performance.send_test.set(True)
+    widget.mixer.is_running.return_value = True
+    widget.performance.toggle_test()
+    widget.mixer.set_send_app.assert_called_with(True)
+
+
 def test_UX_006_UX_007_routes_and_stop():
     m = AudioMixer()
     m.set_send_app(False)

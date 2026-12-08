@@ -14,6 +14,7 @@ from stream_soundboard.audio_devices import (
     get_default_output_device,
     list_input_devices,
     list_output_devices,
+    reset_portaudio,
 )
 
 
@@ -127,3 +128,19 @@ class TestImportError:
         ):
             with pytest.raises(ImportError, match="sounddevice"):
                 list_input_devices()
+
+
+def test_reset_portaudio_reinitializes_after_terminate_error():
+    calls = []
+
+    class Host:
+        def _terminate(self):
+            calls.append("term")
+            raise RuntimeError("already closed")
+
+        def _initialize(self):
+            calls.append("init")
+
+    with patch("stream_soundboard.audio_devices._require_sounddevice", return_value=Host()):
+        reset_portaudio()
+    assert calls == ["term", "init"]

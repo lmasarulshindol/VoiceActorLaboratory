@@ -77,6 +77,7 @@ class AudioMixer:
         self.buffer_events = 0
         self.last_stream_status = ""
         self._mic_volume = 1.0
+        self._mic_gain_db = 0.0
         self._playback_volume = 1.0
         self._bgm_volume = 1.0
         self._se_volume = 1.0
@@ -108,6 +109,12 @@ class AudioMixer:
         with self._lock:
             self._mic_volume = clipped
         return clipped
+
+    def set_mic_gain_db(self, db: float) -> float:
+        """マイクの入力ゲイン（0〜36 dB）。音量より前に掛け、マイクだけ 1.0 で切る。"""
+        with self._lock:
+            self._mic_gain_db = float(np.clip(db, 0.0, 36.0))
+            return self._mic_gain_db
 
     def set_playback_volume(self, v: float) -> float:
         """BGM と SE の音量を同じ値にする（0.0〜1.0）。"""
@@ -654,6 +661,9 @@ class AudioMixer:
         frames = mic.shape[0]
         mic_vol = 0.0 if self._mic_muted else self._mic_volume
         bgm, se = self._read_playback_block(frames)
+        if self._mic_gain_db:
+            gain = np.float32(10 ** (self._mic_gain_db / 20))
+            mic = np.clip(mic * gain, -1.0, 1.0)
         mic = mic * np.float32(mic_vol)
         mic, bgm = self.dynamics.process(mic, bgm)
         app_audio = bgm + se

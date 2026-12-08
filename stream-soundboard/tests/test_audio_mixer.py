@@ -68,6 +68,25 @@ class TestVolumeAndMute:
         out = mixer._mix_block(mic)
         assert np.allclose(out.ravel(), 0.25)
 
+    def test_入力ゲインは音量の前に掛かる(self, mixer: AudioMixer):
+        assert mixer.set_mic_gain_db(20) == pytest.approx(20.0)
+        assert mixer.set_mic_gain_db(99) == pytest.approx(36.0)
+        mixer.set_mic_gain_db(20)
+        mixer.set_mic_volume(0.5)
+        mic = np.full(4, 0.05, dtype=np.float32)
+        out = mixer._mix_block(mic)
+        assert np.allclose(out.ravel(), 0.25)
+
+    def test_入力ゲインのクリップはマイクだけ(self, mixer: AudioMixer):
+        mixer.set_mic_gain_db(24)
+        mixer.set_mic_volume(0.5)
+        mixer.set_playback_volume(1.0)
+        mixer.play(np.full(4, 0.2, dtype=np.float32), gain=1.0)
+        mic = np.full(4, 0.2, dtype=np.float32)
+        out = mixer._mix_block(mic)
+        # マイクは 1.0 に切ってから音量 0.5。BGM の 0.2 は残る。
+        assert np.allclose(out.ravel(), 0.7)
+
     def test_再生音量反映(self, mixer: AudioMixer):
         mixer.set_mic_volume(0.0)
         mixer.set_playback_volume(0.5)

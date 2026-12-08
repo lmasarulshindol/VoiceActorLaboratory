@@ -43,7 +43,7 @@ class PerformancePanel:
         self.board = board
         self.mode = MODES[0]
         self.mode_var = tk.StringVar(value=self.mode)
-        self.send_test = tk.BooleanVar(value=False)
+        self.send_test = tk.BooleanVar(value=True)
         self.runner = CueRunner()
         self.fault = ""
         self.preflight_detail = ""
@@ -63,7 +63,7 @@ class PerformancePanel:
                 command=lambda n=name: self.change_mode(n),
             ).pack(side="left")
         self.check_send = ttk.Checkbutton(
-            row, text="送出試験", variable=self.send_test, command=self.toggle_test
+            row, text="マイクに乗せる", variable=self.send_test, command=self.toggle_test
         )
         self.check_send.pack(side="left")
         self.panic = tk.Button(
@@ -120,7 +120,7 @@ class PerformancePanel:
             )
         board._menubar.add_cascade(label="リミッター", menu=limiter)
         board.mixer.ceiling = board.store.state.limiter_ceiling
-        board.mixer.set_send_app(False)
+        self.apply_send_route()
         self.refresh()
 
     def set_limit(self, value):
@@ -227,8 +227,7 @@ class PerformancePanel:
         self.runner.reset()
         self.mode = name
         self.mode_var.set(name)
-        self.send_test.set(False)
-        b.mixer.set_send_app(name == "本番")
+        self.apply_send_route()
         self.apply_lock()
         b._refresh_buttons()
 
@@ -238,10 +237,12 @@ class PerformancePanel:
         if editing:
             b._profile_header.pack(before=b._live_controls, fill="x", padx=10, pady=3)
             b._settings_toggle.pack(before=b._live_controls, fill="x", padx=10, pady=(0, 2))
+            b._voice_frame.pack(after=b._volume_rows[0].master, fill="x", pady=(4, 0))
         else:
             b._profile_header.pack_forget()
             b._settings_toggle.pack_forget()
             b._settings_frame.pack_forget()
+            b._voice_frame.pack_forget()
             b._settings_toggle.configure(text="設定を表示")
         state = "normal" if editing else "disabled"
         b._settings_toggle.configure(state=state)
@@ -258,21 +259,26 @@ class PerformancePanel:
             w.configure(state=state)
         self.check_send.configure(state="disabled" if self.mode == "本番" else "normal")
 
+    def sends_to_mic(self) -> bool:
+        """本番、または準備・リハーサルで「マイクに乗せる」がオンのとき、BGM/SEをマイク出力へ混ぜる。"""
+        return self.mode == "本番" or bool(self.send_test.get())
+
+    def apply_send_route(self) -> None:
+        self.board.mixer.set_send_app(self.sends_to_mic())
+
     def toggle_test(self):
         if self.mode == "本番":
             return
         if self.send_test.get() and not self.board.mixer.is_running():
-            self.send_test.set(False)
-            self.board._set_status("送出試験にはミックス開始が必要です")
-            return
-        if self.send_test.get() and not messagebox.askokcancel(
-            "送出試験",
-            f"{self.board._output_var.get()} に音源を送りますか？",
-            parent=self.board.root,
-        ):
-            self.send_test.set(False)
+            self.board._start_mix()
+            if not self.board.mixer.is_running():
+                self.send_test.set(False)
+                self.board._set_status("マイクに乗せるにはミックス開始が必要です")
+                self.apply_send_route()
+                self.refresh()
+                return
         self.panic_stop()
-        self.board.mixer.set_send_app(self.send_test.get())
+        self.apply_send_route()
         self.refresh()
 
     def panic_stop(self):
@@ -319,7 +325,7 @@ class PerformancePanel:
     def refresh(self):
         b = self.board
         target = b._output_var.get() or "未選択"
-        route = "送出" if self.mode == "本番" or self.send_test.get() else "自己モニター試聴"
+        route = "マイクに合成" if self.sends_to_mic() else "自己モニター試聴"
         if not b.store.state.mix_enabled:
             route = "端末の既定出力で試聴・送出停止"
         lock = "編集可" if self.mode == "準備" else "編集ロック"
@@ -376,8 +382,7 @@ class PerformancePanel:
         b = self.board
         self.panic_stop()
         b.mixer.stop()
-        b._refresh_device_lists()
-        b._start_mix()
+        b._start_mix(reset_host=True)
         if b.mixer.is_running():
             self.fault = ""
         elif not self.fault:
