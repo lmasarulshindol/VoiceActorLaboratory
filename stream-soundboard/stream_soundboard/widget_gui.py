@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import queue
+import threading
 import tkinter as tk
 import webbrowser
 from pathlib import Path
@@ -82,9 +83,20 @@ class StreamSoundboardWidget:
         player: Optional[AudioPlayer] = None,
         mixer: Optional[AudioMixer] = None,
         cache=None,
+        *,
+        background_startup=False,
+        safe_startup=False,
+        startup_done=None,
     ):
         self.root = root
         self.store = store
+        self._background_startup = background_startup
+        self._safe_startup = safe_startup
+        self._startup_done = startup_done
+        self._startup_pending = None
+        self._startup_results = queue.SimpleQueue()
+        self._startup_closed = threading.Event()
+        self._startup_after = None
         self.mixer = mixer or AudioMixer()
         self.player = player or AudioPlayer(
             mixer=self.mixer,
@@ -187,7 +199,12 @@ class StreamSoundboardWidget:
         self._output_var.set("読込中…")
         self._monitor_var.set("読込中…")
         self._set_status("起動中…")
-        self.root.after_idle(self._deferred_startup)
+        # Allow the first paint before touching audio devices. Production runs
+        # use a worker; synchronous mode is retained for deterministic GUI tests.
+        if self._background_startup:
+            self.root.after(100, self._deferred_startup)
+        else:
+            self.root.after_idle(self._deferred_startup)
         self.root.after_idle(self._fit_slot_areas)
         self._poll_after = self.root.after(100, self._poll_transport)
 
@@ -1086,61 +1103,129 @@ class StreamSoundboardWidget:
 
     def _deferred_startup(self) -> None:
         """ウィンドウ表示後にデバイス取得とミックス開始を行う。"""
-        self._refresh_device_lists()
-        if self.store.state.mix_enabled and not self.performance.fault:
-            self._start_mix()
+        if self._safe_startup:
+            self._input_var.set("")
+            self._output_var.set("")
+            self._monitor_var.set(MONITOR_OFF)
+            self._mix_enabled_var.set(False)
+            self.store.state.mix_enabled = False
+            self._finish_startup()
+            self._set_status("セーフ起動: 音声機器を再読込して手動接続してください")
+        elif self._background_startup:
+            self._begin_startup_task("devices", self._query_devices)
+        else:
+            self._refresh_device_lists()
+            if self.store.state.mix_enabled and not self.performance.fault:
+                self._start_mix()
+            self._finish_startup()
+
+    def _finish_startup(self):
         self.performance.refresh()
         self.library.preload()
         if self.store.notice:
             self._set_status(self.store.notice)
+        if self._startup_done is not None:
+            self._startup_done()
+
+    def _begin_startup_task(self, kind, operation):
+        """Only the worker touches blocking audio APIs, never Tk variables."""
+        self._startup_pending = kind
+        self._settings_toggle.configure(state="disabled")
+        self._set_status("音声機器を確認中…" if kind == "devices" else "ミックス接続中…")
+
+        def run():
+            try:
+                result = operation()
+                error = None
+            except Exception as exc:
+                result, error = None, exc
+            if self._startup_closed.is_set():
+                if kind == "mix":
+                    self.mixer.stop()
+                return
+            self._startup_results.put((kind, result, error))
+
+        threading.Thread(target=run, name="soundboard-startup", daemon=True).start()
+        self._startup_after = self.root.after(50, self._poll_startup)
+
+    def _poll_startup(self):
+        self._startup_after = None
+        if self._startup_closed.is_set():
+            return
+        try:
+            kind, result, error = self._startup_results.get_nowait()
+        except queue.Empty:
+            self._startup_after = self.root.after(50, self._poll_startup)
+            return
+        self._startup_pending = None
+        self._settings_toggle.configure(state="normal" if self.performance.mode == "準備" else "disabled")
+        if kind == "devices":
+            if error is not None:
+                self._device_failure(error)
+            else:
+                self._apply_device_snapshot(result)
+                if self.store.state.mix_enabled and not self.performance.fault:
+                    self._start_mix(background=True)
+                    if self._startup_pending:
+                        return
+        elif error is not None:
+            self.performance.fault = f"ミックス開始失敗: {error}。再接続してください"
+            self._set_status(self.performance.fault)
+        else:
+            actual, mon_idx, mon_name = result
+            self._mix_started(actual, mon_idx, mon_name)
+        self._finish_startup()
+
+    @staticmethod
+    def _query_devices():
+        inputs = list_input_devices()
+        outputs = list_output_devices()
+        default_in = get_default_input_device()
+        default_out = get_default_output_device()
+        cable = next((d for d in outputs if "cable" in d.name.casefold()), None)
+        return inputs, outputs, default_in, default_out, cable
+
+    def _device_failure(self, exc):
+        self._input_var.set("")
+        self._output_var.set("")
+        self._monitor_var.set(MONITOR_OFF)
+        self._input_devices = []
+        self._output_devices = []
+        self.performance.fault = f"機器一覧の取得失敗: {exc}。再接続してください"
+        self.performance.refresh()
+        self._set_status(self.performance.fault)
 
     def _refresh_device_lists(self) -> None:
-        try:
-            self._input_devices = list_input_devices()
-            self._output_devices = list_output_devices()
-        except Exception as exc:
-            self._input_var.set("")
-            self._output_var.set("")
-            self._monitor_var.set(MONITOR_OFF)
-            self._input_devices = []
-            self._output_devices = []
-            self.performance.fault = f"機器一覧の取得失敗: {exc}。再接続してください"
-            self.performance.refresh()
+        if self._startup_pending:
             return
+        try:
+            snapshot = self._query_devices()
+        except Exception as exc:
+            self._device_failure(exc)
+            return
+        self._apply_device_snapshot(snapshot)
 
+    def _apply_device_snapshot(self, snapshot):
+        self._input_devices, self._output_devices, default_in, default_out, cable = snapshot
         in_names = [d.name for d in self._input_devices]
         out_names = [d.name for d in self._output_devices]
         self.input_combo["values"] = in_names
         self.output_combo["values"] = out_names
         self.monitor_combo["values"] = [MONITOR_OFF, *out_names]
-
         saved_in = self.store.state.input_device_name
         saved_out = self.store.state.output_device_name
-
-        if saved_in in in_names:
-            self._input_var.set(saved_in)
-        else:
-            default_in = get_default_input_device()
-            self._input_var.set(default_in.name if default_in else (in_names[0] if in_names else ""))
-
-        if saved_out in out_names:
-            self._output_var.set(saved_out)
-        else:
-            cable = find_device_by_name("cable", kind="output") or find_device_by_name(
-                "CABLE", kind="output"
-            )
-            if cable:
-                self._output_var.set(cable.name)
-            else:
-                default_out = get_default_output_device()
-                self._output_var.set(
-                    default_out.name if default_out else (out_names[0] if out_names else "")
-                )
-
-        self._apply_monitor_selection(out_names)
+        self._input_var.set(saved_in if saved_in in in_names else
+            default_in.name if default_in and default_in.name in in_names else
+            in_names[0] if in_names else "")
+        self._output_var.set(saved_out if saved_out in out_names else
+            cable.name if cable else
+            default_out.name if default_out and default_out.name in out_names else
+            out_names[0] if out_names else "")
+        self._apply_monitor_selection(out_names, default_out=default_out)
         self._set_status("デバイス一覧を更新")
 
-    def _apply_monitor_selection(self, out_names: list[str]) -> None:
+
+    def _apply_monitor_selection(self, out_names: list[str], *, default_out=None) -> None:
         """保存済み、なければケーブル以外の普段の出力を選ぶ。"""
         mix_out = self._output_var.get()
         saved = self.store.state.monitor_device_name
@@ -1150,19 +1235,18 @@ class StreamSoundboardWidget:
         if saved and saved in out_names and saved != mix_out and not self._is_cable_name(saved):
             self._monitor_var.set(saved)
             return
-        self._monitor_var.set(self._default_monitor_name(out_names, mix_out))
+        self._monitor_var.set(self._default_monitor_name(out_names, mix_out, default_out=default_out))
 
     @staticmethod
     def _is_cable_name(name: str) -> bool:
         return "cable" in name.casefold()
 
-    def _default_monitor_name(self, out_names: list[str], mix_out: str) -> str:
+    def _default_monitor_name(self, out_names: list[str], mix_out: str, *, default_out=None) -> str:
         """普段聞こえている出力。仮想ケーブルとミックス出力は避ける。"""
 
         def usable(name: str) -> bool:
             return bool(name) and name != mix_out and not self._is_cable_name(name)
 
-        default_out = get_default_output_device()
         if default_out and usable(default_out.name) and default_out.name in out_names:
             return default_out.name
         for name in out_names:
@@ -1180,6 +1264,8 @@ class StreamSoundboardWidget:
 
     @preparation_only
     def _on_devices_changed(self, _event=None) -> None:
+        if self._startup_pending:
+            return
         if self.mixer.is_running() and not messagebox.askokcancel(
                 "機器切替", f"音源を停止して出力を {self._output_var.get()} に切り替えますか？", parent=self.root):
             self._refresh_device_lists()
@@ -1201,7 +1287,9 @@ class StreamSoundboardWidget:
         if monitor_name == MONITOR_OFF or any(d.name == monitor_name for d in self._output_devices):
             self._monitor_var.set(monitor_name)
 
-    def _start_mix(self, *, reset_host: bool = False) -> None:
+    def _start_mix(self, *, reset_host: bool = False, background: bool = False) -> None:
+        if self._startup_pending:
+            return
         chosen_in = self._input_var.get()
         chosen_out = self._output_var.get()
         chosen_mon = self._monitor_var.get()
@@ -1241,42 +1329,51 @@ class StreamSoundboardWidget:
             capacity = next(d.max_output_channels for d in self._output_devices if d.index == out_idx)
             actual = self.mixer.configure_channels(self.store.state.channels, capacity)
             self.mixer.configure_blocksize(self.store.state.blocksize)
+            if background:
+                self.performance.apply_send_route()
+                def connect():
+                    self.mixer.start(in_idx, out_idx, monitor_device=mon_idx)
+                    return actual, mon_idx, mon_name
+                self._begin_startup_task("mix", connect)
+                return
             self.mixer.start(in_idx, out_idx, monitor_device=mon_idx)
-            self.performance.apply_send_route()
-            self.player.channels = self.mixer.channels
-            self.performance.fault = ""
-            self.performance.channel_note = self.mixer.channel_notice or (
-                "ステレオ非対応・モノラル使用" if actual != self.store.state.channels else "")
-            self.performance.refresh()
-            self.store.set_monitor_device_name(mon_name)
-            self.store.state.mix_enabled = True
-            self._mix_enabled_var.set(True)
-            self.store.save()
-            if mon_idx is None:
-                self._set_status("ミックス稼働中")
-            elif self.mixer.monitor_error:
-                messagebox.showwarning(
-                    "モニター開始失敗",
-                    "通話へのミックスは開始しました。\n"
-                    "自分のスピーカーへのコピーだけ失敗しています。\n\n"
-                    + self.mixer.monitor_error,
-                    parent=self.root,
-                )
-                self._set_status("ミックス稼働中（モニターなし）")
-            else:
-                self._set_status(f"ミックス稼働中 / 耳は再生中だけ: {mon_name}")
+            self._mix_started(actual, mon_idx, mon_name)
         except AudioMixerError as exc:
             self.performance.fault = f"ミックス開始失敗: {exc}。再接続してください"
             self.performance.refresh()
             self._set_status(self.performance.fault)
 
+    def _mix_started(self, actual, mon_idx, mon_name):
+        self.performance.apply_send_route()
+        self.player.channels = self.mixer.channels
+        self.performance.fault = ""
+        self.performance.channel_note = self.mixer.channel_notice or (
+            "ステレオ非対応・モノラル使用" if actual != self.store.state.channels else "")
+        self.performance.refresh()
+        self.store.set_monitor_device_name(mon_name)
+        self.store.state.mix_enabled = True
+        self._mix_enabled_var.set(True)
+        self.store.save()
+        if mon_idx is None:
+            self._set_status("ミックス稼働中")
+        elif self.mixer.monitor_error:
+            # No blocking modal dialog at startup.
+            self._set_status("ミックス稼働中（モニターなし）: " + str(self.mixer.monitor_error))
+        else:
+            self._set_status(f"ミックス稼働中 / 耳は再生中だけ: {mon_name}")
+
     def _stop_mix(self) -> None:
+        if self._startup_pending:
+            return
         self._stop_playback()
         self.mixer.stop()
         self._set_status("ミックス停止")
 
     @preparation_only
     def _toggle_mix_enabled(self) -> None:
+        if self._startup_pending:
+            self._mix_enabled_var.set(self.store.state.mix_enabled)
+            return
         enabled = bool(self._mix_enabled_var.get())
         self.store.set_mix_enabled(enabled)
         self.store.save()
@@ -2531,8 +2628,9 @@ class StreamSoundboardWidget:
     def _poll_transport(self) -> None:
         try:
             self._drain_preview_events()
-            self.performance.tick()
-            self.mixer_view.refresh()
+            if not self._startup_pending:
+                self.performance.tick()
+                self.mixer_view.refresh()
             self.library.poll()
             self.show.tick()
             self.wave.tick()
@@ -2723,6 +2821,10 @@ class StreamSoundboardWidget:
         self._status_var.set(text[:500])
 
     def _on_close(self) -> None:
+        self._startup_closed.set()
+        if self._startup_after is not None:
+            self.root.after_cancel(self._startup_after)
+            self._startup_after = None
         self.mixer_view.close()
         self.performance.cancel()
         self._cancel_volume_fade()
@@ -2739,7 +2841,8 @@ class StreamSoundboardWidget:
             self.store.state.window_size = [self.root.winfo_width(), self.root.winfo_height()]
         self.library.close()
         self.player.stop()
-        self.mixer.stop()
+        if self._startup_pending != "mix":
+            self.mixer.stop()
         self.store.save()
         for win in list(self._help_windows):
             try:

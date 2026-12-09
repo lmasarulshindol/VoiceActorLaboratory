@@ -499,3 +499,48 @@ def test_reconnect_drops_missing_mic_and_reopens(widget: StreamSoundboardWidget,
     assert widget.mixer.start.call_args.args[:2] == (7, 8)
     assert widget._input_var.get() == "Test Mic"
     assert widget.performance.fault == ""
+
+
+def test_startup_device_worker_does_not_block_tk(widget, monkeypatch):
+    import threading
+    import time
+    from stream_soundboard.audio_devices import DeviceInfo
+    entered, release = threading.Event(), threading.Event()
+    mic = DeviceInfo(1, "Delayed mic", 1, 0, 48000)
+    cable = DeviceInfo(2, "CABLE Input", 0, 2, 48000)
+    def slow_query():
+        entered.set()
+        assert release.wait(3)
+        return [mic], [cable], mic, cable, cable
+    monkeypatch.setattr(widget, "_query_devices", slow_query)
+    widget._background_startup = True
+    widget.store.state.mix_enabled = False
+    widget._deferred_startup()
+    try:
+        assert entered.wait(2)
+        assert widget._startup_pending == "devices"
+        ticks = []
+        widget.root.after(0, lambda: ticks.append(True))
+        widget.root.update()
+        assert ticks == [True]
+    finally:
+        release.set()
+    deadline = time.monotonic() + 3
+    while widget._startup_pending and time.monotonic() < deadline:
+        widget.root.update()
+        time.sleep(.01)
+    assert widget._startup_pending is None
+    assert widget._input_var.get() == "Delayed mic"
+    assert widget._output_var.get() == "CABLE Input"
+
+
+def test_safe_startup_skips_audio_devices(widget, monkeypatch):
+    from unittest.mock import Mock
+    query = Mock(side_effect=AssertionError("must not query"))
+    monkeypatch.setattr(widget, "_query_devices", query)
+    widget._safe_startup = True
+    widget.store.state.mix_enabled = True
+    widget._deferred_startup()
+    query.assert_not_called()
+    assert not widget.store.state.mix_enabled
+    assert not widget._mix_enabled_var.get()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import faulthandler
 import os
 import subprocess
 import sys
@@ -65,6 +66,7 @@ def main() -> None:
     config_path = default_config_path()
     parser = argparse.ArgumentParser(description="Stream Soundboard")
     parser.add_argument("--control", metavar="ACTION", help="起動中のボードに操作を送る")
+    parser.add_argument("--safe-startup", action="store_true", help="音声機器を初期化せず起動する")
     args = parser.parse_args()
     if args.control:
         from stream_soundboard.control_api import send_action
@@ -99,8 +101,35 @@ def main() -> None:
         TkinterDnD.require(root)
     except (ImportError, RuntimeError, tk.TclError):
         store.notice = (store.notice + "　ファイルドロップを利用できません。右クリックで割り当ててください").strip()
-    StreamSoundboardWidget(root, store, player=player, mixer=mixer)
-    root.mainloop()
+    # A writable diagnostic location even when installed in Program Files.
+    diagnostic = None
+    try:
+        folder = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "StreamSoundboard"
+        folder.mkdir(parents=True, exist_ok=True)
+        diagnostic = (folder / "startup.log").open("w", encoding="utf-8")
+        faulthandler.enable(diagnostic)
+        faulthandler.dump_traceback_later(10, repeat=True, file=diagnostic)
+    except (OSError, RuntimeError):
+        if diagnostic is not None:
+            diagnostic.close()
+            diagnostic = None
+
+    def ready():
+        faulthandler.cancel_dump_traceback_later()
+        if diagnostic:
+            diagnostic.write("Startup completed.\n")
+            diagnostic.flush()
+
+    try:
+        StreamSoundboardWidget(root, store, player=player, mixer=mixer,
+                               background_startup=True, safe_startup=args.safe_startup,
+                               startup_done=ready)
+        root.mainloop()
+    finally:
+        faulthandler.cancel_dump_traceback_later()
+        if diagnostic:
+            faulthandler.disable()
+            diagnostic.close()
 
 
 if __name__ == "__main__":

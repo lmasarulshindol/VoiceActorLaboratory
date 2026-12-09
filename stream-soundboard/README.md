@@ -87,3 +87,7 @@ Windows x64用のセットアップを作成できます。正式リリース前
 ## 開発者向けライセンスデバッグ
 
 [ライセンスデバッグ手順](docs/license-debug.md)（開発専用、製品版には含めません）。
+
+### 起動が固まる場合
+
+音声デバイス取得と起動時のミックス接続は別スレッドで実行します。音声機器の初期化をせずに起動するには `StreamSoundboard.exe --safe-startup`（ソース版は `python main.py --safe-startup`）。このモードではミックスをOFFにし、準備画面から機器の再読込・接続を行います。起動処理が10秒以上完了しない場合は `%LOCALAPPDATA%\\StreamSoundboard\\startup.log` にPythonスタックを記録します。

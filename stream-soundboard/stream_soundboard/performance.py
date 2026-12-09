@@ -267,6 +267,9 @@ class PerformancePanel:
         self.board.mixer.set_send_app(self.sends_to_mic())
 
     def toggle_test(self):
+        if self.board._startup_pending:
+            self.send_test.set(False)
+            return
         if self.mode == "本番":
             return
         if self.send_test.get() and not self.board.mixer.is_running():
@@ -380,6 +383,9 @@ class PerformancePanel:
 
     def reconnect(self):
         b = self.board
+        if b._startup_pending:
+            b._set_status("起動時の音声接続が完了してから再接続してください")
+            return
         self.panic_stop()
         b.mixer.stop()
         b._start_mix(reset_host=True)
