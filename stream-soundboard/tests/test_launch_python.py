@@ -14,8 +14,14 @@ def test_store_python_is_detected():
     assert app_main.is_store_python(local) is False
 
 
-def test_local_python310_is_windowless():
-    found = app_main.local_python310()
-    assert found is not None
-    assert found.name == "pythonw.exe"
-    assert found.is_file()
+def test_local_python310_is_windowless(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    root = tmp_path / "Programs" / "Python" / "Python310"
+    root.mkdir(parents=True)
+    assert app_main.local_python310() is None
+    console = root / "python.exe"
+    console.touch()
+    assert app_main.local_python310() == console
+    windowless = root / "pythonw.exe"
+    windowless.touch()
+    assert app_main.local_python310() == windowless

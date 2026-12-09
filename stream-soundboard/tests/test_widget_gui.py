@@ -112,7 +112,11 @@ class TestRightClickMenus:
     def test_割当削除(self, widget: StreamSoundboardWidget, tmp_path: Path):
         widget.store.assign_slot(0, str(tmp_path / "x.wav"), label="消す")
         widget._context_index = 0
-        widget._menu_clear()
+        with patch("stream_soundboard.widget_gui.messagebox.askokcancel", return_value=False):
+            widget._menu_clear()
+        assert widget.store.get_slots()[0].is_assigned() is True
+        with patch("stream_soundboard.widget_gui.messagebox.askokcancel", return_value=True):
+            widget._menu_clear()
         assert widget.store.get_slots()[0].is_assigned() is False
 
 
