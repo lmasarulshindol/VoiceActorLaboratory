@@ -46,18 +46,39 @@ jobs:
           if (!(Test-Path "$root/StreamSoundboard.exe")) { throw 'Installed EXE missing.' }
           $reg = Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\StreamSoundboard'
           if ($reg.DisplayName -ne 'StreamSoundboard') { throw 'Uninstall registration missing.' }
-          $app = Start-Process "$root/StreamSoundboard.exe" -PassThru
-          try {
-            $deadline = (Get-Date).AddSeconds(45)
-            do {
-              Start-Sleep -Milliseconds 300
-              $app.Refresh()
-              if ($app.HasExited) { throw "Application exited: $($app.ExitCode)" }
-              if ($app.MainWindowTitle -eq 'Stream Soundboard') { break }
-            } while ((Get-Date) -lt $deadline)
-            if ($app.MainWindowTitle -ne 'Stream Soundboard') { throw 'Main window did not open.' }
-          } finally {
-            if (!$app.HasExited) { $app.Kill(); $app.WaitForExit() }
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'ssb-installer-local'
+          New-Item -ItemType Directory -Path $env:LOCALAPPDATA -Force | Out-Null
+          $log = Join-Path $env:LOCALAPPDATA 'StreamSoundboard/startup.log'
+          foreach ($mode in @('normal', 'safe')) {
+            if (Test-Path $log) { Remove-Item -LiteralPath $log }
+            $app = if ($mode -eq 'safe') {
+              Start-Process "$root/StreamSoundboard.exe" -ArgumentList '--safe-startup' -PassThru
+            } else {
+              Start-Process "$root/StreamSoundboard.exe" -PassThru
+            }
+            try {
+              $deadline = (Get-Date).AddSeconds(45)
+              $ready = $false
+              do {
+                Start-Sleep -Milliseconds 300
+                $app.Refresh()
+                if ($app.HasExited) { throw "Application exited: $($app.ExitCode)" }
+                $ready = (Test-Path $log) -and ((Get-Content $log -Raw) -match 'Startup completed\.')
+                if ($app.MainWindowTitle -eq 'Stream Soundboard' -and $app.Responding -and $ready) { break }
+              } while ((Get-Date) -lt $deadline)
+              if (!$ready -or !$app.Responding -or $app.MainWindowTitle -ne 'Stream Soundboard') {
+                if (Test-Path $log) { Get-Content $log | Out-Host }
+                throw "Startup not ready: $mode"
+              }
+              # Title alone is not a sufficient smoke test.
+              for ($i=0; $i -lt 10; $i++) {
+                Start-Sleep -Milliseconds 300
+                $app.Refresh()
+                if ($app.HasExited -or !$app.Responding) { throw "UI not responding: $mode" }
+              }
+            } finally {
+              if (!$app.HasExited) { $app.Kill(); $app.WaitForExit() }
+            }
           }
           $cfg = Join-Path $env:USERPROFILE '.stream_soundboard'
           New-Item -ItemType Directory -Path $cfg -Force | Out-Null
