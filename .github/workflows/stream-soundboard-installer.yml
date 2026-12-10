@@ -34,63 +34,9 @@ jobs:
           python -m PyInstaller --noconfirm --clean build_exe.spec
           if ($LASTEXITCODE -ne 0) { throw 'PyInstaller failed.' }
           ./build_installer.ps1 -SkipAppBuild
-      - name: Silent install / launch / uninstall smoke test
-        run: |
-          $setup = Get-Item 'dist/installer/StreamSoundboard_Setup_2.0.0_x64_preview.exe'
-          $root = Join-Path $env:ProgramFiles 'StreamSoundboard'
-          if (Test-Path $root) { throw 'Runner not clean.' }
-          $env:USERPROFILE = Join-Path $env:RUNNER_TEMP 'ssb-installer-profile'
-          New-Item -ItemType Directory -Path $env:USERPROFILE -Force | Out-Null
-          $p = Start-Process $setup.FullName -ArgumentList '/S' -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "Setup exit: $($p.ExitCode)" }
-          if (!(Test-Path "$root/StreamSoundboard.exe")) { throw 'Installed EXE missing.' }
-          $reg = Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\StreamSoundboard'
-          if ($reg.DisplayName -ne 'StreamSoundboard') { throw 'Uninstall registration missing.' }
-          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'ssb-installer-local'
-          New-Item -ItemType Directory -Path $env:LOCALAPPDATA -Force | Out-Null
-          $log = Join-Path $env:LOCALAPPDATA 'StreamSoundboard/startup.log'
-          foreach ($mode in @('normal', 'safe')) {
-            if (Test-Path $log) { Remove-Item -LiteralPath $log }
-            $app = if ($mode -eq 'safe') {
-              Start-Process "$root/StreamSoundboard.exe" -ArgumentList '--safe-startup' -PassThru
-            } else {
-              Start-Process "$root/StreamSoundboard.exe" -PassThru
-            }
-            try {
-              $deadline = (Get-Date).AddSeconds(45)
-              $ready = $false
-              do {
-                Start-Sleep -Milliseconds 300
-                $app.Refresh()
-                if ($app.HasExited) { throw "Application exited: $($app.ExitCode)" }
-                $ready = (Test-Path $log) -and ((Get-Content $log -Raw) -match 'Startup completed\.')
-                if ($app.MainWindowTitle -eq 'Stream Soundboard' -and $app.Responding -and $ready) { break }
-              } while ((Get-Date) -lt $deadline)
-              if (!$ready -or !$app.Responding -or $app.MainWindowTitle -ne 'Stream Soundboard') {
-                if (Test-Path $log) { Get-Content $log | Out-Host }
-                throw "Startup not ready: $mode"
-              }
-              # Title alone is not a sufficient smoke test.
-              for ($i=0; $i -lt 10; $i++) {
-                Start-Sleep -Milliseconds 300
-                $app.Refresh()
-                if ($app.HasExited -or !$app.Responding) { throw "UI not responding: $mode" }
-              }
-            } finally {
-              if (!$app.HasExited) { $app.Kill(); $app.WaitForExit() }
-            }
-          }
-          $cfg = Join-Path $env:USERPROFILE '.stream_soundboard'
-          New-Item -ItemType Directory -Path $cfg -Force | Out-Null
-          Set-Content -LiteralPath "$cfg/installer-preserve.txt" -Value 'preserve'
-          $p = Start-Process $setup.FullName -ArgumentList '/S' -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw 'Reinstall failed.' }
-          $p = Start-Process "$root/Uninstall.exe" -ArgumentList '/S' -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw 'Uninstall failed.' }
-          $deadline = (Get-Date).AddSeconds(30)
-          while ((Test-Path "$root/StreamSoundboard.exe") -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }
-          if (Test-Path "$root/StreamSoundboard.exe") { throw 'Executable was not removed.' }
-          if (!(Test-Path "$cfg/installer-preserve.txt")) { throw 'User data removed.' }
+      - name: Windows installer smoke test (startup, migration, settings retention)
+        timeout-minutes: 6
+        run: ./tools/test_installer.ps1 -Installer 'dist/installer/StreamSoundboard_Setup_2.0.0_x64_preview.exe'
       - uses: actions/upload-artifact@v4
         with:
           name: StreamSoundboard-installer-preview
