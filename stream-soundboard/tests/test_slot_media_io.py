@@ -2,6 +2,7 @@
 
 import errno
 import os
+import queue
 import wave
 from pathlib import Path
 from types import SimpleNamespace
@@ -300,3 +301,178 @@ def test_non_io_save_error_is_not_hidden(board, monkeypatch, tmp_path):
     with pytest.raises(ValueError, match="invalid setting"):
         board._menu_assign()
     board._record_diagnostic.assert_not_called()
+
+
+def drag(board, start, end, *, release_mode=None):
+    board._slot_canvas = None
+    pointer = SimpleNamespace(x_root=50, y_root=40)
+    board._on_slot_press(SimpleNamespace(x_root=0, y_root=0), start)
+    board._slot_at_pointer.return_value = end
+    board._on_slot_motion(pointer)
+    if release_mode is not None:
+        board.performance.mode = release_mode
+    board._on_slot_release(pointer)
+
+
+@pytest.mark.parametrize("start,end,order", [(0, 3, [1, 2, 3, 0, 4]), (3, 0, [3, 0, 1, 2, 4])])
+def test_reorder_keeps_active_and_armed_slot_identity_on_disk_error(
+    board, fault, monkeypatch, tmp_path, start, end, order
+):
+    names = ["playing bgm", "armed se", "playing se", "armed bgm", "untouched se"]
+    kinds = ["bgm", "se", "se", "bgm", "se"]
+    original_slots = [
+        board.store.assign_slot(i, str(wav(tmp_path, name)), kind=kind)
+        for i, (name, kind) in enumerate(zip(names, kinds))
+    ]
+    playing = {"bgm": 0, "se": 2}
+    armed = {"bgm": 3, "se": 1}
+    board._playing_slots.update(playing)
+    board._armed_slot = dict(armed)
+    board.show = SimpleNamespace(active={932: original_slots[0], 933: original_slots[2]})
+    cue = Cue(slot_id=original_slots[3].slot_id)
+    board.store.cues().append(cue)
+    board.performance.runner.sync([cue])
+    board.store.save()
+    original_bytes = board.store.path.read_bytes()
+
+    with monkeypatch.context() as patch:
+        blocked = fault(patch)
+        drag(board, start, end)
+
+    assert len(blocked) == 1
+    expected = [original_slots[i].slot_id for i in order]
+    assert [s.slot_id for s in board.store.get_slots()[:5]] == expected
+    assert board._playing_slots == {kind: order.index(i) for kind, i in playing.items()}
+    assert board._armed_slot == {kind: order.index(i) for kind, i in armed.items()}
+    assert board.store.get_slots()[board._slot_for_kind("bgm")].slot_id == original_slots[3].slot_id
+    assert board.store.get_slots()[board._slot_for_kind("se")].slot_id == original_slots[1].slot_id
+    for kind, index in board._playing_slots.items():
+        slot = board.show.active[932 if kind == "bgm" else 933]
+        assert board.store.get_slots()[index] is slot
+        assert button_text(board, index) == f"{names[playing[kind]]}  [再生中]"
+    assert board.store.sequence() == [cue]
+    assert board.performance.runner.current == cue.cue_id
+    assert board.store.path.read_bytes() == original_bytes and not board.store.read_only
+    assert "設定を保存できませんでした" in board._status_var.get()
+    assert "音源並べ替え時" in board._record_diagnostic.call_args.args[0]
+    board.player.stop.assert_not_called()
+    board.player.play.assert_not_called()
+    board.mixer.stop.assert_not_called()
+    board.store.save()
+    reloaded = ConfigStore(board.store.path)
+    reloaded.load()
+    assert [s.slot_id for s in reloaded.get_slots()[:5]] == expected
+
+
+def test_waiting_fade_follows_original_slot_after_reorder(board, fault, monkeypatch, tmp_path):
+    shared = wav(tmp_path, "same file two slots")
+    original_slot = board.store.assign_slot(0, str(shared), label="target", kind="bgm")
+    duplicate = board.store.assign_slot(1, str(shared), label="not target", kind="bgm")
+    cue = Cue(slot_id=original_slot.slot_id)
+    board.store.cues().append(cue)
+    board.performance.runner.sync([cue])
+    board.store.save()
+    board._armed_slot = {"bgm": 0}
+    board._playing_slots = {"bgm": 1, "se": 7}
+    ticket = board.performance.runner.begin()
+    board._queue_after_fade("bgm", 0, shared, False, "target", "decoded data", ticket)
+
+    with monkeypatch.context() as patch:
+        fault(patch)
+        drag(board, 0, 2)
+        board._finish_fade("bgm")
+
+    assert board.store.get_slots()[0] is duplicate
+    assert board.store.get_slots()[2] is original_slot
+    assert board._armed_slot == {"bgm": 2}
+    assert board._playing_slots == {"se": 7}
+    board._start_playback_now.assert_called_once_with(2, "bgm", shared, False, "target", "decoded data", ticket)
+    board.player.stop.assert_not_called()
+
+
+def test_delayed_local_preview_start_and_finish_follow_reordered_slot(board, monkeypatch, tmp_path):
+    media = wav(tmp_path, "preview")
+    label = "preview target"
+    slot_id = board.store.assign_slot(0, str(media), label=label).slot_id
+    board.store.save()
+    board._armed_slot = {}
+    board._finished_events = queue.SimpleQueue()
+    board._preview_token = 0
+    board._preview_ticket = None
+    board.performance.generation = 1
+    board.mixer.is_running.return_value = False
+    board.store.set_mix_enabled(False)
+    monkeypatch.setattr(board, "_apply_slot_volume_to_bar", Mock())
+    StreamSoundboardWidget._start_playback_now(board, 0, "se", media, False, label)
+    callbacks = board.player.play.call_args.kwargs
+    callbacks["on_started"]()
+    drag(board, 0, 3)
+    board._drain_preview_events()
+
+    assert board._playing_slots == {"se": 3}
+    assert board._armed_slot == {"se": 3}
+    assert board.store.get_slots()[3].slot_id == slot_id
+    assert "端末試聴" in board._status_var.get()
+    drag(board, 3, 1)
+    assert board._playing_slots == {"se": 1}
+    callbacks["on_finished"]()
+    board._drain_preview_events()
+
+    assert not board._playing_slots
+    assert board._armed_slot == {"se": 1}
+    assert board.store.get_slots()[1].slot_id == slot_id
+    assert "[再生中]" not in button_text(board, 1)
+    board.player.stop.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "target,mode", [(0, "準備"), (None, "準備"), (2, "本番"), (2, "リハーサル")],
+    ids=["same-row", "outside", "mode-changed-live", "mode-changed-rehearsal"],
+)
+def test_cancelled_drag_does_not_touch_slots_or_audio(board, target, mode, monkeypatch, tmp_path):
+    first = board.store.assign_slot(0, str(wav(tmp_path, "original")))
+    board._armed_slot = {"se": 0}
+    board._playing_slots = {"se": 0}
+    save = Mock()
+    monkeypatch.setattr(board.store, "save", save)
+    drag(board, 0, target, release_mode=mode)
+    assert board.store.get_slots()[0] is first
+    assert board._playing_slots == board._armed_slot == {"se": 0}
+    save.assert_not_called()
+    board.player.stop.assert_not_called()
+
+
+def test_read_only_reorder_keeps_session_references_and_warns(board, tmp_path):
+    first = board.store.assign_slot(0, str(wav(tmp_path, "session only")))
+    board.store.save()
+    before = board.store.path.read_bytes()
+    board.store.read_only = True
+    board._armed_slot = {"se": 0}
+    board._playing_slots = {"se": 0}
+    drag(board, 0, 2)
+    assert board.store.get_slots()[2] is first
+    assert board._playing_slots == board._armed_slot == {"se": 2}
+    assert board.store.path.read_bytes() == before
+    assert "読み取り専用" in board._status_var.get()
+    board._record_diagnostic.assert_not_called()
+
+
+def test_waiting_fade_does_not_play_after_reorder_cancels_implicit_ticket(board, tmp_path):
+    target = wav(tmp_path, "target")
+    board.store.assign_slot(0, str(target), kind="bgm")
+    board.store.assign_slot(1, str(wav(tmp_path, "intervening")))
+    board.store.assign_slot(2, str(wav(tmp_path, "moved")))
+    board.store.save()
+    board._armed_slot = {}
+    board.performance.refresh.side_effect = lambda: board.performance.runner.sync(board.store.sequence())
+    board.performance.refresh()
+    ticket = board.performance.runner.begin()
+    board._queue_after_fade("bgm", 0, target, False, "target", ticket=ticket)
+    assert board.performance.runner.pending == ticket
+
+    # The target stays in the same row with the same file, but its old implicit
+    # cue ticket is invalidated because the implicit sequence has changed.
+    drag(board, 2, 1)
+    assert board.performance.runner.pending is None
+    board._finish_fade("bgm")
+    board._start_playback_now.assert_not_called()

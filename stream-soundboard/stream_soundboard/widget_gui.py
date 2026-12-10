@@ -2218,11 +2218,12 @@ class StreamSoundboardWidget:
         playing = self._slots_by_playback()
         armed = self._slots_by_arm()
         item = self.store.move_slot(index, target)
-        self.store.save()
+        # Rebind the live controls before trying to write the configuration.
         self._restore_playback(playing)
         self._restore_arm(armed)
-        self._refresh_buttons()
-        self._set_status(f"移動: {item.display_label(target)} → 枠 {target + 1}")
+        self._finish_slot_media_edit(
+            f"移動: {item.display_label(target)} → 枠 {target + 1}", phase="音源並べ替え時"
+        )
 
     def _slots_by_playback(self) -> dict[str, object]:
         found: dict[str, object] = {}
@@ -2264,6 +2265,9 @@ class StreamSoundboardWidget:
             if item is slot:
                 return i
         return None
+
+    def _index_of_slot_id(self, slot_id: str) -> int | None:
+        return next((i for i, slot in enumerate(self.store.get_slots()) if slot.slot_id == slot_id), None)
 
     def _set_slot_cursor(self, cursor: str) -> None:
         for btn in self._slot_buttons:
@@ -2441,7 +2445,6 @@ class StreamSoundboardWidget:
             self.performance.runner.finish(old["ticket"], False)
         self._queued_play[kind] = {
             "ticket": ticket,
-            "index": index,
             "slot_id": self.store.get_slots()[index].slot_id,
             "path": path,
             "loop": loop,
@@ -2517,9 +2520,20 @@ class StreamSoundboardWidget:
         def event(callback):
             self._finished_events.put((generation, token, callback))
 
+        slot_id = self.store.get_slots()[index].slot_id
+
         def preview_started():
+            current = self._index_of_slot_id(slot_id)
+            if current is None:
+                self.performance.runner.finish(ticket, False)
+                return
             self._playing_slots.clear()
-            self._mark_started(index, kind, label, loop, ticket, preview=True)
+            self._mark_started(current, kind, label, loop, ticket, preview=True)
+
+        def preview_finished():
+            current = self._index_of_slot_id(slot_id)
+            if current is not None:
+                self._on_play_finished(current, kind)
 
         def preview_failed(reason):
             self.performance.runner.finish(ticket, False)
@@ -2530,7 +2544,7 @@ class StreamSoundboardWidget:
         try:
             play_id = self.player.play(
                 path,
-                on_finished=None if using_mixer else lambda: event(lambda: self._on_play_finished(index, kind)),
+                on_finished=None if using_mixer else lambda: event(preview_finished),
                 on_started=None if using_mixer else lambda: event(preview_started),
                 on_error=None if using_mixer else lambda reason: event(lambda: preview_failed(reason)),
                 stop_previous=not layered,
@@ -2604,15 +2618,21 @@ class StreamSoundboardWidget:
         self._playing_slots.pop(kind, None)
         self._show_span(kind, 0, 0)
         if job is not None:
-            slot = self.store.get_slots()[job["index"]]
-            if slot.slot_id == job["slot_id"] and slot.is_assigned() and Path(slot.audio_path) == job["path"]:
-                self._start_playback_now(
-                    job["index"], kind, job["path"], job["loop"], job["label"], job.get("samples"), job.get("ticket")
-                )
-            else:
-                # The old clip may finish its fade, but do not start a stale queued sound.
-                self.performance.runner.finish(job.get("ticket"), False)
-                self._refresh_buttons()
+            ticket = job.get("ticket")
+            # An implicit cue list changes order after a drag and cancels its
+            # old ticket. A manual queued play has no ticket and can continue.
+            if ticket is None or ticket == self.performance.runner.pending:
+                index = self._index_of_slot_id(job["slot_id"])
+                if index is not None:
+                    slot = self.store.get_slots()[index]
+                    if slot.is_assigned() and Path(slot.audio_path) == job["path"]:
+                        self._start_playback_now(
+                            index, kind, job["path"], job["loop"], job["label"], job.get("samples"), ticket
+                        )
+                        return
+            # The old clip may finish its fade, but do not start a stale queued sound.
+            self.performance.runner.finish(ticket, False)
+            self._refresh_buttons()
             return
         self._refresh_buttons()
         self._set_status("BGM停止" if kind == "bgm" else "SE停止")
@@ -2863,11 +2883,11 @@ class StreamSoundboardWidget:
         self.store.clear_slot(index)
         self._finish_slot_media_edit(f"割当解除: {self._slot_title(index)}")
 
-    def _finish_slot_media_edit(self, status: str) -> None:
+    def _finish_slot_media_edit(self, status: str, *, phase: str = "音源割当変更時") -> None:
         # Keep the current session and its visible slots in sync even if the
         # config file cannot be written. Existing file-keyed cache entries may
         # still be shared by another slot and should not be evicted here.
-        warning = self._save_lifecycle_settings("音源割当変更時")
+        warning = self._save_lifecycle_settings(phase)
         if self.store.read_only:
             warning = warning or READ_ONLY_WARNING
         self._refresh_buttons()
