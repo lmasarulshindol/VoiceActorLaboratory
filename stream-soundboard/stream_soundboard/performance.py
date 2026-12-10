@@ -162,6 +162,15 @@ class PerformancePanel:
         install(root)
 
     def _key(self, event):
+        if event.keysym.lower() == "space":
+            live = getattr(self.board, "live_list", None)
+            if live is not None and (
+                event.widget is live.cue_start
+                or (self.mode == "リハーサル" and event.widget is live.cue_list)
+            ):
+                # Let Tk handle focused rehearsal controls; Space elsewhere
+                # should retain the existing Play/Next shortcut.
+                return
         if event.state & 0x4:
             key = event.keysym.lower()
             if key in ("z", "y") and event.widget.winfo_class() not in INPUT_CLASSES:
@@ -332,6 +341,46 @@ class PerformancePanel:
         elif not board._play_slot(index, ticket=ticket):
             self.runner.finish(ticket, False)
         self.refresh()
+
+    def choose_rehearsal_cue(self, cue_id: str | None) -> bool:
+        b = self.board
+        if self.mode != "リハーサル":
+            b._set_status("開始位置を選べるのはリハーサル中だけです")
+            return False
+        if self.runner.pending:
+            b._set_status("キューの再生準備中です。完了後に選び直してください")
+            return False
+        sheet = b.store.sequence()
+        if not sheet:
+            b._set_status("キューがありません。準備で音源を割り当ててください")
+            return False
+        if not cue_id:
+            b._set_status("開始したいキューの行を選んでください")
+            return False
+        cue = next((entry for entry in sheet if entry.cue_id == cue_id), None)
+        if cue is None:
+            b._set_status("このキューは見つかりません。選び直してください")
+            return False
+        slots = b.store.get_slots()
+        index = next((i for i, slot in enumerate(slots) if slot.slot_id == cue.slot_id), None)
+        if index is None or not slots[index].is_assigned():
+            b._set_status("このキューに音源がありません。準備で割り当ててください")
+            return False
+        slot = slots[index]
+        try:
+            available = Path(slot.audio_path).is_file()
+        except OSError:
+            available = False
+        if not available:
+            b._set_status("このキューの音源が見つかりません。準備で再割当してください")
+            return False
+
+        self.runner.sync(sheet)
+        if not self.runner.set_next(cue_id):
+            return False
+        b._refresh_buttons()
+        b._set_status(f"次は {self.runner.cursor + 1}番「{slot.display_label(index)}」。再生は「再生・次へ」")
+        return True
 
     def skip(self):
         self.board.cancel_cue_request()

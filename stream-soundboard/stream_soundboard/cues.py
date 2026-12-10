@@ -47,6 +47,13 @@ class CueRunner:
     def current(self):
         return self.order[self.cursor] if self.cursor < len(self.order) else None
 
+    def set_next(self, cue_id: str) -> bool:
+        """Change only the cursor; an in-progress play request still owns it."""
+        if self.pending or cue_id not in self.order:
+            return False
+        self.cursor = self.order.index(cue_id)
+        return True
+
     def begin(self, replay=False):
         cue_id = self.last if replay else self.current
         if self.pending or not cue_id:
