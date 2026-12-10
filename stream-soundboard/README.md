@@ -99,3 +99,5 @@ Windows x64用のセットアップを作成できます。正式リリース前
 ### 起動が固まる場合
 
 音声デバイス取得と起動時のミックス接続は別スレッドで実行します。音声機器の初期化をせずに起動するには `StreamSoundboard.exe --safe-startup`（ソース版は `python main.py --safe-startup`）。このモードではミックスをOFFにし、準備画面から機器の再読込・接続を行います。起動処理が10秒以上完了しない場合は `%LOCALAPPDATA%\\StreamSoundboard\\startup.log` にPythonスタックを記録します。
+
+起動時のミックス接続または終了時に設定を書き込めなかった場合、診断ログ（`%LOCALAPPDATA%\StreamSoundboard\startup.log`）が書き込める環境なら理由を記録します。保存先の空き容量と書き込み権限を確認してください。ログは次回起動時に上書きされます。

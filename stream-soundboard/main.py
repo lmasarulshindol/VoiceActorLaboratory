@@ -131,22 +131,32 @@ def main() -> None:
             diagnostic.close()
             diagnostic = None
 
+    def record_diagnostic(message):
+        if diagnostic is not None:
+            try:
+                diagnostic.write(message + "\n")
+                diagnostic.flush()
+            except OSError:
+                # The settings and diagnostic may share the same unavailable disk.
+                pass
+
     def ready():
         faulthandler.cancel_dump_traceback_later()
-        if diagnostic:
-            diagnostic.write("Startup completed.\n")
-            diagnostic.flush()
+        record_diagnostic("Startup completed.")
 
     try:
         StreamSoundboardWidget(root, store, player=player, mixer=mixer,
                                background_startup=True, safe_startup=args.safe_startup,
-                               startup_done=ready)
+                               startup_done=ready, record_diagnostic=record_diagnostic)
         root.mainloop()
     finally:
         faulthandler.cancel_dump_traceback_later()
         if diagnostic:
             faulthandler.disable()
-            diagnostic.close()
+            try:
+                diagnostic.close()
+            except OSError:
+                pass
 
 
 if __name__ == "__main__":

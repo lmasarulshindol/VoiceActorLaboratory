@@ -87,12 +87,14 @@ class StreamSoundboardWidget:
         background_startup=False,
         safe_startup=False,
         startup_done=None,
+        record_diagnostic=None,
     ):
         self.root = root
         self.store = store
         self._background_startup = background_startup
         self._safe_startup = safe_startup
         self._startup_done = startup_done
+        self._record_diagnostic = record_diagnostic
         self._startup_pending = None
         self._startup_results = queue.SimpleQueue()
         self._startup_closed = threading.Event()
@@ -1118,15 +1120,17 @@ class StreamSoundboardWidget:
             self._begin_startup_task("devices", self._query_devices)
         else:
             self._refresh_device_lists()
+            save_warning = ""
             if self.store.state.mix_enabled and not self.performance.fault:
-                self._start_mix()
-            self._finish_startup()
+                save_warning = self._start_mix()
+            self._finish_startup(save_warning)
 
-    def _finish_startup(self):
+    def _finish_startup(self, save_warning=None):
         self.performance.refresh()
         self.library.preload()
-        if self.store.notice:
-            self._set_status(self.store.notice)
+        if self.store.notice or save_warning:
+            # Neither a recovery notice nor a preload status should obscure a write failure.
+            self._set_status(self.store.notice or self._status_var.get(), save_warning=save_warning)
         if self._startup_done is not None:
             self._startup_done()
 
@@ -1162,6 +1166,7 @@ class StreamSoundboardWidget:
             return
         self._startup_pending = None
         self._settings_toggle.configure(state="normal" if self.performance.mode == "準備" else "disabled")
+        save_warning = ""
         if kind == "devices":
             if error is not None:
                 self._device_failure(error)
@@ -1176,8 +1181,8 @@ class StreamSoundboardWidget:
             self._set_status(self.performance.fault)
         else:
             actual, mon_idx, mon_name = result
-            self._mix_started(actual, mon_idx, mon_name)
-        self._finish_startup()
+            save_warning = self._mix_started(actual, mon_idx, mon_name)
+        self._finish_startup(save_warning)
 
     @staticmethod
     def _query_devices():
@@ -1290,7 +1295,7 @@ class StreamSoundboardWidget:
         if monitor_name == MONITOR_OFF or any(d.name == monitor_name for d in self._output_devices):
             self._monitor_var.set(monitor_name)
 
-    def _start_mix(self, *, reset_host: bool = False, background: bool = False) -> None:
+    def _start_mix(self, *, reset_host: bool = False, background: bool = False) -> str | None:
         if self._startup_pending:
             return
         chosen_in = self._input_var.get()
@@ -1340,7 +1345,7 @@ class StreamSoundboardWidget:
                 self._begin_startup_task("mix", connect)
                 return
             self.mixer.start(in_idx, out_idx, monitor_device=mon_idx)
-            self._mix_started(actual, mon_idx, mon_name)
+            return self._mix_started(actual, mon_idx, mon_name)
         except AudioMixerError as exc:
             self.performance.fault = f"ミックス開始失敗: {exc}。再接続してください"
             self.performance.refresh()
@@ -1356,14 +1361,15 @@ class StreamSoundboardWidget:
         self.store.set_monitor_device_name(mon_name)
         self.store.state.mix_enabled = True
         self._mix_enabled_var.set(True)
-        self.store.save()
+        save_warning = self._save_lifecycle_settings("ミックス接続時")
         if mon_idx is None:
-            self._set_status("ミックス稼働中")
+            status = "ミックス稼働中"
         elif self.mixer.monitor_error:
-            # No blocking modal dialog at startup.
-            self._set_status("ミックス稼働中（モニターなし）: " + str(self.mixer.monitor_error))
+            status = "ミックス稼働中（モニターなし）: " + str(self.mixer.monitor_error)
         else:
-            self._set_status(f"ミックス稼働中 / 耳は再生中だけ: {mon_name}")
+            status = f"ミックス稼働中 / 耳は再生中だけ: {mon_name}"
+        self._set_status(status, save_warning=save_warning)
+        return save_warning
 
     def _stop_mix(self) -> None:
         if self._startup_pending:
@@ -2820,8 +2826,22 @@ class StreamSoundboardWidget:
             self.root.lift()
         self._always_on_top_var.set(enabled)
 
-    def _set_status(self, text: str) -> None:
-        self._status_var.set(text[:500])
+    def _set_status(self, text: str, *, save_warning: str | None = None) -> None:
+        limit = 500
+        if save_warning and not text.endswith(save_warning):
+            text = f"{text[:limit - 1 - len(save_warning)]}　{save_warning}"
+        self._status_var.set(text[:limit])
+
+    def _save_lifecycle_settings(self, phase: str) -> str:
+        """I/O errors must not prevent the mixer becoming ready or the window closing."""
+        try:
+            self.store.save()
+        except OSError as exc:
+            warning = "設定を保存できませんでした。保存先の空き容量と書き込み権限を確認してください。"
+            if self._record_diagnostic is not None:
+                self._record_diagnostic(f"{phase}: {warning} ({self.store.path}: {exc})")
+            return warning
+        return ""
 
     def _on_close(self) -> None:
         self._startup_closed.set()
@@ -2846,7 +2866,7 @@ class StreamSoundboardWidget:
         self.player.stop()
         if self._startup_pending != "mix":
             self.mixer.stop()
-        self.store.save()
+        self._save_lifecycle_settings("終了時")
         for win in list(self._help_windows):
             try:
                 win.destroy()
