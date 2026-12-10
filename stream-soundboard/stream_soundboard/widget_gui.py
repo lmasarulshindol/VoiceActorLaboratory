@@ -61,6 +61,7 @@ LOOP_ON_BG = "#2f6b4f"
 LOOP_OFF_BG = "#2a3140"
 DRAG_THRESHOLD = 8
 MONITOR_OFF = "（なし）"
+READ_ONLY_WARNING = "設定は読み取り専用です。今回の変更は保存されません。"
 AUDIO_FILETYPES = [
     ("音声ファイル", "*.wav *.mp3 *.m4a *.aac *.ogg *.flac *.wma"),
     ("WAV", "*.wav"),
@@ -1440,7 +1441,7 @@ class StreamSoundboardWidget:
         if save_warning is None:
             save_warning = self._save_lifecycle_settings(phase)
         if self.store.read_only:
-            save_warning = save_warning or "設定は読み取り専用です。今回の変更は保存されません。"
+            save_warning = save_warning or READ_ONLY_WARNING
         if save_warning:
             self._set_status(self._status_var.get(), save_warning=save_warning)
 
@@ -2441,6 +2442,7 @@ class StreamSoundboardWidget:
         self._queued_play[kind] = {
             "ticket": ticket,
             "index": index,
+            "slot_id": self.store.get_slots()[index].slot_id,
             "path": path,
             "loop": loop,
             "label": label,
@@ -2602,9 +2604,15 @@ class StreamSoundboardWidget:
         self._playing_slots.pop(kind, None)
         self._show_span(kind, 0, 0)
         if job is not None:
-            self._start_playback_now(
-                job["index"], kind, job["path"], job["loop"], job["label"], job.get("samples"), job.get("ticket")
-            )
+            slot = self.store.get_slots()[job["index"]]
+            if slot.slot_id == job["slot_id"] and slot.is_assigned() and Path(slot.audio_path) == job["path"]:
+                self._start_playback_now(
+                    job["index"], kind, job["path"], job["loop"], job["label"], job.get("samples"), job.get("ticket")
+                )
+            else:
+                # The old clip may finish its fade, but do not start a stale queued sound.
+                self.performance.runner.finish(job.get("ticket"), False)
+                self._refresh_buttons()
             return
         self._refresh_buttons()
         self._set_status("BGM停止" if kind == "bgm" else "SE停止")
@@ -2763,9 +2771,7 @@ class StreamSoundboardWidget:
         if not path:
             return
         self.store.assign_slot(index, path)
-        self.store.save()
-        self._refresh_buttons()
-        self._set_status(f"割当: {self._slot_title(index)}")
+        self._finish_slot_media_edit(f"割当: {self._slot_title(index)} / {Path(path).name}")
 
     @preparation_only
     def _menu_rename(self) -> None:
@@ -2855,9 +2861,17 @@ class StreamSoundboardWidget:
         ):
             return
         self.store.clear_slot(index)
-        self.store.save()
+        self._finish_slot_media_edit(f"割当解除: {self._slot_title(index)}")
+
+    def _finish_slot_media_edit(self, status: str) -> None:
+        # Keep the current session and its visible slots in sync even if the
+        # config file cannot be written. Existing file-keyed cache entries may
+        # still be shared by another slot and should not be evicted here.
+        warning = self._save_lifecycle_settings("音源割当変更時")
+        if self.store.read_only:
+            warning = warning or READ_ONLY_WARNING
         self._refresh_buttons()
-        self._set_status(f"削除: {self._slot_title(index)}")
+        self._set_status(status, save_warning=warning)
 
     # ------------------------------------------------------------------
     # 終了

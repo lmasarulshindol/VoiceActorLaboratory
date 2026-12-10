@@ -155,8 +155,7 @@ class SoundLibrary:
             return "refuse_drop"
         for index, path in items:
             b.store.assign_slot(index, str(path))
-        self._changed()
-        b._set_status(f"{len(items)}音源を登録")
+        b._finish_slot_media_edit(f"{len(items)}音源を登録")
         return "copy"
 
     def key(self, path):
