@@ -11,6 +11,7 @@ from unittest.mock import Mock, call
 import pytest
 
 from stream_soundboard.config_store import ConfigStore
+from stream_soundboard.performance import ConnectedRoute
 from stream_soundboard.widget_gui import StreamSoundboardWidget
 
 
@@ -39,7 +40,7 @@ def board(tmp_path):
     board._startup_after = "startup-callback"
     board._startup_closed = threading.Event()
     board._startup_results = queue.SimpleQueue()
-    board._startup_results.put(("mix", (1, None, "Monitor"), None))
+    board._startup_results.put(("mix", (1, None, "Monitor", ConnectedRoute("Mic", "Output", "")), None))
     board._settings_toggle = Mock()
     board._mix_enabled_var = Variable(False)
     board._status_var = Variable("接続中")

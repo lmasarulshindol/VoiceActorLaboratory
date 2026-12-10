@@ -37,7 +37,7 @@ from stream_soundboard.audio_cache import AudioCache
 from stream_soundboard.audio_settings import show_audio_settings
 from stream_soundboard.show_controls import ShowControls
 from stream_soundboard.sound_library import SoundLibrary
-from stream_soundboard.performance import PerformancePanel, preparation_only
+from stream_soundboard.performance import ConnectedRoute, PerformancePanel, preparation_only
 from stream_soundboard.audio_mixer import AudioMixer, AudioMixerError
 from stream_soundboard.audio_player import AudioPlayer, AudioPlayerError
 from stream_soundboard.config_store import PRESET_COUNT, SLOT_COUNT, ConfigStore
@@ -99,6 +99,8 @@ class StreamSoundboardWidget:
         self._startup_results = queue.SimpleQueue()
         self._startup_closed = threading.Event()
         self._startup_after = None
+        self._connected_audio_route: ConnectedRoute | None = None
+        self._output_fallback: tuple[str, str] | None = None
         self.mixer = mixer or AudioMixer()
         self.player = player or AudioPlayer(
             mixer=self.mixer,
@@ -1137,6 +1139,7 @@ class StreamSoundboardWidget:
     def _begin_startup_task(self, kind, operation):
         """Only the worker touches blocking audio APIs, never Tk variables."""
         self._startup_pending = kind
+        self.performance.refresh_route()
         self._settings_toggle.configure(state="disabled")
         self._set_status("音声機器を確認中…" if kind == "devices" else "ミックス接続中…")
 
@@ -1180,8 +1183,7 @@ class StreamSoundboardWidget:
             self.performance.fault = f"ミックス開始失敗: {error}。再接続してください"
             self._set_status(self.performance.fault)
         else:
-            actual, mon_idx, mon_name = result
-            save_warning = self._mix_started(actual, mon_idx, mon_name)
+            save_warning = self._mix_started(*result)
         self._finish_startup(save_warning)
 
     @staticmethod
@@ -1199,6 +1201,7 @@ class StreamSoundboardWidget:
         self._monitor_var.set(MONITOR_OFF)
         self._input_devices = []
         self._output_devices = []
+        self._output_fallback = None
         self.performance.fault = f"機器一覧の取得失敗: {exc}。再接続してください"
         self.performance.refresh()
         self._set_status(self.performance.fault)
@@ -1225,11 +1228,22 @@ class StreamSoundboardWidget:
         self._input_var.set(saved_in if saved_in in in_names else
             default_in.name if default_in and default_in.name in in_names else
             in_names[0] if in_names else "")
-        self._output_var.set(saved_out if saved_out in out_names else
-            cable.name if cable else
-            default_out.name if default_out and default_out.name in out_names else
-            out_names[0] if out_names else "")
+        self._output_fallback = None
+        if saved_out in out_names:
+            selection = saved_out
+        elif cable:
+            selection = cable.name
+        elif default_out and default_out.name in out_names:
+            selection = default_out.name
+            self._output_fallback = (selection, "CABLE系なし・既定出力を自動選択")
+        elif out_names:
+            selection = out_names[0]
+            self._output_fallback = (selection, "CABLE系なし・候補を自動選択")
+        else:
+            selection = ""
+        self._output_var.set(selection)
         self._apply_monitor_selection(out_names, default_out=default_out)
+        self.performance.refresh_route()
         self._set_status("デバイス一覧を更新")
 
 
@@ -1283,8 +1297,11 @@ class StreamSoundboardWidget:
         self.store.set_output_device_name(self._output_var.get())
         self.store.set_monitor_device_name(self._monitor_var.get())
         self.store.save()
+        if getattr(_event, "widget", None) is self.output_combo:
+            self._output_fallback = None
         if self.mixer.is_running() and self.store.state.mix_enabled:
             self._start_mix()
+        self.performance.refresh_route()
 
     def _keep_device_choice(self, input_name: str, output_name: str, monitor_name: str) -> None:
         """読み直し後も、まだ存在する機器の選択は残す。消えた名前は一覧の初期値に任せる。"""
@@ -1327,6 +1344,12 @@ class StreamSoundboardWidget:
             self._monitor_var.set(MONITOR_OFF)
         if mon_idx == out_idx or self._is_cable_name(mon_name):
             mon_idx = None
+        output_name = self._output_var.get()
+        fallback = self._output_fallback
+        route = ConnectedRoute(
+            self._input_var.get(), output_name, mon_name if mon_idx is not None else "",
+            fallback[1] if fallback and fallback[0] == output_name else "",
+        )
         try:
             self.mixer.set_mic_volume(self.store.state.mic_volume)
             self.mixer.set_mic_gain_db(self.store.current_mic_gain_db())
@@ -1341,17 +1364,18 @@ class StreamSoundboardWidget:
                 self.performance.apply_send_route()
                 def connect():
                     self.mixer.start(in_idx, out_idx, monitor_device=mon_idx)
-                    return actual, mon_idx, mon_name
+                    return actual, mon_idx, mon_name, route
                 self._begin_startup_task("mix", connect)
                 return
             self.mixer.start(in_idx, out_idx, monitor_device=mon_idx)
-            return self._mix_started(actual, mon_idx, mon_name)
+            return self._mix_started(actual, mon_idx, mon_name, route)
         except AudioMixerError as exc:
             self.performance.fault = f"ミックス開始失敗: {exc}。再接続してください"
             self.performance.refresh()
             self._set_status(self.performance.fault)
 
-    def _mix_started(self, actual, mon_idx, mon_name):
+    def _mix_started(self, actual, mon_idx, mon_name, route):
+        self._connected_audio_route = route
         self.performance.apply_send_route()
         self.player.channels = self.mixer.channels
         self.performance.fault = ""
@@ -1376,6 +1400,7 @@ class StreamSoundboardWidget:
             return
         self._stop_playback()
         self.mixer.stop()
+        self.performance.refresh_route()
         self._set_status("ミックス停止")
 
     @preparation_only
@@ -1393,6 +1418,7 @@ class StreamSoundboardWidget:
 
     def _toggle_mic_mute(self) -> None:
         self.mixer.set_mic_muted(bool(self._mic_mute_var.get()))
+        self.performance.refresh_route()
         self._set_status("マイクミュート" if self._mic_mute_var.get() else "マイクON")
 
     def _toggle_bgm_repeat(self) -> None:

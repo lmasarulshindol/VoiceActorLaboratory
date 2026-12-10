@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import tkinter as tk
+from dataclasses import dataclass
 from functools import wraps
 from pathlib import Path
 from tkinter import messagebox, ttk
@@ -12,6 +13,21 @@ from .cues import CueRunner
 
 MODES = ("準備", "リハーサル", "本番")
 INPUT_CLASSES = {"Entry", "TEntry", "Text", "Spinbox", "TSpinbox", "TCombobox", "Listbox"}
+
+
+@dataclass(frozen=True)
+class ConnectedRoute:
+    """Names of the devices passed to the last successful mixer start."""
+
+    input: str
+    output: str
+    monitor: str
+    fallback: str = ""
+
+
+def _device_label(name: str) -> str:
+    # Full device names remain available in the settings selectors.
+    return name if len(name) <= 24 else name[:23] + "…"
 
 
 def preparation_only(fn):
@@ -80,10 +96,12 @@ class PerformancePanel:
         status = ttk.Frame(self.frame)
         status.pack(fill="x")
         self.route = tk.StringVar()
-        ttk.Label(status, textvariable=self.route, wraplength=550).pack(
-            side="left", fill="x", expand=True
-        )
         ttk.Button(status, text="再接続", command=self.reconnect).pack(side="right")
+        self.route_label = ttk.Label(status, textvariable=self.route, wraplength=440, justify="left")
+        self.route_label.pack(side="left", fill="x", expand=True)
+        self.route_label.bind(
+            "<Configure>", lambda e: self.route_label.configure(wraplength=max(80, e.width - 4))
+        )
         meters = ttk.Frame(self.frame)
         meters.pack(fill="x")
         self.meter_labels = {}
@@ -325,17 +343,72 @@ class PerformancePanel:
         self.runner.back()
         self.board._refresh_buttons()
 
+    def refresh_route(self):
+        b = self.board
+        if self.mode == "準備":
+            route = self._preparation_route()
+            status = f"{self.fault}\n{route}" if self.fault else route
+            if b.mixer.is_running():
+                channel = f"　{self.channel_note}" if self.channel_note else ""
+                status += f"{channel}{self.buffer_note}"
+        else:
+            target = b._output_var.get() or "未選択"
+            route = "マイクに合成" if self.sends_to_mic() else "自己モニター試聴"
+            if not b.store.state.mix_enabled:
+                route = "端末の既定出力で試聴・送出停止"
+            profile = b.store.state.current_listener
+            profile_type = b.store.state.profile_types.get(profile, "リスナー")
+            status = self.fault or (
+                f"{self.mode}・編集ロック　{profile_type}「{profile}」　"
+                f"{route}　出力: {target}　{self.channel_note}{self.buffer_note}"
+            )
+        if status != self.route.get():
+            self.route.set(status)
+
+    def _preparation_route(self) -> str:
+        b = self.board
+        selected_input = b._input_var.get()
+        selected_output = b._output_var.get()
+        selected_monitor = b._monitor_var.get()
+        mic = f"マイク選択: {_device_label(selected_input or '未選択')}"
+        if b._startup_pending or selected_input == "読込中…":
+            return f"{mic}　音声機器を確認中…"
+        running = b.mixer.is_running()
+        active = b._connected_audio_route if running else None
+        if active is None:
+            if not b.store.state.mix_enabled and not running:
+                return f"{mic}　ミックス出力: 停止\n端末の既定出力で試聴（BGM/SEのみ）"
+            connection = "接続先不明" if running else "未接続"
+            mix = f"ミックス出力: {connection}（選択: {_device_label(selected_output or 'なし')}）"
+            if b._output_fallback and b._output_fallback[0] == selected_output:
+                mix += f" [{b._output_fallback[1]}]"
+            monitor = _device_label(selected_monitor or "なし")
+            return f"{mic}　{mix}\n自己モニター: {connection}（選択: {monitor}）"
+
+        if active.input != selected_input:
+            mic += f"（使用中: {_device_label(active.input)}）"
+        if b._mic_mute_var.get():
+            mic += "・ミュート"
+        app_audio = "BGM/SEをマイクに合成" if self.sends_to_mic() else "マイクのみ・BGM/SEなし"
+        mix = f"ミックス出力: {_device_label(active.output)}（{app_audio}）"
+        if active.fallback:
+            mix += f" [{active.fallback}]"
+        if active.output != selected_output:
+            mix += f" / 次の選択: {_device_label(selected_output or 'なし')}"
+        monitor_error = b.mixer.monitor_error
+        if isinstance(monitor_error, str) and monitor_error:
+            monitor = "接続できません"
+        elif active.monitor:
+            monitor = f"{_device_label(active.monitor)}（再生時のBGM/SEのみ）"
+        else:
+            monitor = "なし（別出力なし）"
+        if not self.sends_to_mic():
+            monitor += "・自己モニター試聴" if active.monitor and not monitor_error else "・BGM/SEの試聴先なし"
+        return f"{mic}　{mix}\n自己モニター: {monitor}　配信先への到達は未確認"
+
     def refresh(self):
         b = self.board
-        target = b._output_var.get() or "未選択"
-        route = "マイクに合成" if self.sends_to_mic() else "自己モニター試聴"
-        if not b.store.state.mix_enabled:
-            route = "端末の既定出力で試聴・送出停止"
-        lock = "編集可" if self.mode == "準備" else "編集ロック"
-        self.route.set(
-            self.fault
-            or f"{self.mode}・{lock}　{b.store.state.profile_types.get(b.store.state.current_listener, 'リスナー')}「{b.store.state.current_listener}」　{route}　出力: {target}　{self.channel_note}{self.buffer_note}"
-        )
+        self.refresh_route()
         sheet = b.store.sequence()
         self.runner.sync(sheet)
         if self.runner.current:

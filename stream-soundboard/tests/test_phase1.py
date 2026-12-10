@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from stream_soundboard import __version__, help_content
+from stream_soundboard.audio_devices import DeviceInfo
 from stream_soundboard.audio_dsp import Limiter
 from stream_soundboard.audio_mixer import AudioMixer
 from stream_soundboard.performance import action_for_key
@@ -31,6 +32,12 @@ def test_prep_mixes_bgm_and_se_onto_mic(widget):
     assert widget.performance.mode == "準備"
     assert widget.performance.send_test.get() is True
     widget.store.state.mix_enabled = True
+    # A route label describes a connected stream, not the intended checkbox state.
+    widget.mixer.is_running.return_value = True
+    widget.mixer.monitor_error = None
+    widget._output_devices.append(DeviceInfo(3, "Headphones", 0, 2, 48000))
+    widget._monitor_var.set("Headphones")
+    widget._start_mix()
     widget.mixer.set_send_app.reset_mock()
     widget.performance.apply_send_route()
     widget.mixer.set_send_app.assert_called_with(True)
