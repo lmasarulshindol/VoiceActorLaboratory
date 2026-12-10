@@ -77,10 +77,12 @@ class LiveSlots:
     def change_view(self):
         self._show_panel()
         state = self.board.store.state
-        if state.live_view != self.view.get():
+        changed = state.live_view != self.view.get()
+        if changed:
             state.live_view = self.view.get()
-            self.board.store.save()
         self.refresh(self.indices)
+        if changed:
+            self.board._save_ui_settings("本番表示切替時")
 
     def turn_page(self, step):
         self.page += step

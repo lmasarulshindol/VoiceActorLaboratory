@@ -95,8 +95,8 @@ class SoundLibrary:
             b._slot_canvas.yview_moveto(0)
 
     def _changed(self):
-        self.board.store.save()
         self.board._refresh_buttons()
+        self.board._save_ui_settings("音源の分類・キー・お気に入り編集時")
 
     def edit_tags(self):
         b = self.board

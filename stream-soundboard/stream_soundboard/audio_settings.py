@@ -74,12 +74,13 @@ def show_audio_settings(board):
             board.mixer.dynamics.settings = state.dynamics
             state.channels = channels.get()
             state.blocksize = blocksize
-            board.store.save()
-            if changed and board.mixer.is_running():
-                board.performance.reconnect()
+            save_warning = board.performance.reconnect() if changed and board.mixer.is_running() else None
             if loudness_changed:
                 board._refresh_buttons()
                 board._set_status("音源ラウドネス変更。事前読込を実行してください")
+            # A successful reconnect has already attempted this write.
+            if save_warning is None:
+                board._save_ui_settings("音声処理設定変更時")
         win.destroy()
     ttk.Button(form, text="マイク音質…", command=lambda: show_mic_effects(board, win)).grid(row=17, column=0)
     ttk.Button(form, text="適用", command=apply).grid(row=17, column=2)

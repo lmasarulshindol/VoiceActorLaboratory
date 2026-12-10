@@ -28,12 +28,13 @@ class EditActions:
         b = self.board
         if b.performance.mode != "準備":
             return
-        # Flush pending note and spinbox edits before deciding what to undo.
+        # history.move records pending note and spinbox edits from memory.
+        # Do not require a successful disk write before undo or redo.
         history = b.store.history
-        b.store.save()
         if not history.move(b.store.state, delta):
             b._set_status("戻せる編集がありません" if delta < 0 else "やり直せる編集がありません")
             return
+        b._cancel_scheduled_saves()
         b._stop_playback()
         b._armed_slot.clear()
         b.performance.runner.reset()
@@ -42,9 +43,8 @@ class EditActions:
         b._refresh_listener_combo()
         b._refresh_buttons()
         b._refresh_preset_buttons()
-        b.store.save()
-        b._set_status(
-            ("元に戻しました" if delta < 0 else "やり直しました")
+        b._save_ui_settings(
+            "Undo/Redo時", ("元に戻しました" if delta < 0 else "やり直しました")
             + f"　{history.items[history.index][0]}"
         )
 
@@ -90,11 +90,10 @@ class EditActions:
             b._stop_playback()
             b._armed_slot.clear()
             b.performance.runner.reset()
-            b.store.save()
             b._refresh_listener_combo()
             b._refresh_buttons()
             b.library.preload()
-            b._set_status(f"{name} を読み込みました。不足音源 {len(missing)}件")
+            b._save_ui_settings("プロファイル読込時", f"{name} を読み込みました。不足音源 {len(missing)}件")
             if missing:
                 b._show_help_window("不足音源を右クリックで再割当", "\n".join(missing))
 

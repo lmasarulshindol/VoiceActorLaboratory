@@ -144,7 +144,7 @@ class PerformancePanel:
     def set_limit(self, value):
         if self.mode == "準備":
             self.board.mixer.ceiling = self.board.store.state.limiter_ceiling = value
-            self.board.store.save()
+            self.board._save_ui_settings("リミッター設定変更時")
         self.limit.set(str(self.board.store.state.limiter_ceiling))
 
     def install_keys(self):
@@ -461,9 +461,10 @@ class PerformancePanel:
             return
         self.panic_stop()
         b.mixer.stop()
-        b._start_mix(reset_host=True)
+        save_warning = b._start_mix(reset_host=True)
         if b.mixer.is_running():
             self.fault = ""
         elif not self.fault:
             self.fault = "再接続失敗。準備モードで出力機器を確認してください"
         self.refresh()
+        return save_warning

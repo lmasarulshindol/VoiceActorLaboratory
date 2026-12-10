@@ -130,6 +130,6 @@ class WaveformView:
         if end is not None:
             slot.loop_start, slot.loop_end = start / 100, end / 100
             b.store.set_slot_loop(index, True)
-            b.store.save()
             b._refresh_buttons()
             self.draw()
+            b._save_ui_settings("波形ループ範囲変更時")

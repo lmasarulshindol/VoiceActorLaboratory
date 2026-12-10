@@ -54,12 +54,15 @@ class ShowControls:
         board._context_menu.insert_command(0, label="キューシートに追加", command=self.append_cue)
 
     def toggle(self, key, var):
-        state = self.board.store.state
-        if self.board.performance.mode == "準備":
-            self.board._stop_playback()
-            setattr(state, key, bool(var.get()))
-            self.board.store.save()
+        b = self.board
+        state = b.store.state
+        if b.performance.mode != "準備":
+            var.set(getattr(state, key))
+            return
+        b._stop_playback()
+        setattr(state, key, bool(var.get()))
         var.set(getattr(state, key))
+        b._save_ui_settings("公演設定切替時")
 
     def fade_time(self):
         b = self.board
@@ -75,7 +78,7 @@ class ShowControls:
         )
         if seconds is not None:
             b.store.state.fade_seconds = seconds
-            b.store.save()
+            b._save_ui_settings("フェード設定変更時")
 
     def profile_type(self):
         b = self.board
@@ -90,8 +93,8 @@ class ShowControls:
         )
         if purpose and purpose.strip():
             b.store.state.profile_types[name] = purpose.strip()
-            b.store.save()
             b.performance.refresh()
+            b._save_ui_settings("プロファイル用途変更時")
 
     def append_cue(self):
         b = self.board
@@ -99,13 +102,18 @@ class ShowControls:
             slot = b.store.get_slots()[b._context_index]
             if slot.is_assigned():
                 b.store.cues().append(Cue(slot.slot_id))
-                self.changed()
-                b._set_status(f"キュー {len(b.store.cues())} に追加")
+                self.changed(f"キュー {len(b.store.cues())} に追加")
 
-    def changed(self):
-        self.board.store.save()
-        self.board.performance.refresh()
+    def changed(self, status="キューシートを更新しました"):
+        b = self.board
+        runner = b.performance.runner
+        if runner.pending and runner.order != tuple(cue.cue_id for cue in b.store.sequence()):
+            b.cancel_cue_request()
+        b.performance.refresh()
+        if hasattr(b, "live_list"):
+            b.live_list.refresh_cues()
         self.render()
+        b._save_ui_settings("キューシート編集時", status)
 
     def open_sheet(self):
         if self.sheet_window and self.sheet_window.winfo_exists():
@@ -168,17 +176,17 @@ class ShowControls:
         ids = self.tree.selection()
         if b.performance.mode != "準備" or not ids:
             return
+        current = b.store.sequence()
+        index = next((i for i, cue in enumerate(current) if cue.cue_id == ids[0]), None)
+        if index is None or (delta and not 0 <= index + delta < len(current)):
+            return
         sheet = b.store.cues()
         if not sheet:
-            sheet.extend(b.store.sequence())
-        for i, cue in enumerate(sheet):
-            if cue.cue_id == ids[0]:
-                if delta and 0 <= i + delta < len(sheet):
-                    sheet.insert(i + delta, sheet.pop(i))
-                elif not delta:
-                    sheet.pop(i)
-                self.changed()
-                break
+            sheet.extend(current)
+        cue = sheet.pop(index)
+        if delta:
+            sheet.insert(index + delta, cue)
+        self.changed()
 
     def render(self):
         if not self.tree or not self.tree.winfo_exists():
