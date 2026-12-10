@@ -131,6 +131,7 @@ class StreamSoundboardWidget:
         self._input_var = tk.StringVar(value="")
         self._output_var = tk.StringVar(value="")
         self._monitor_var = tk.StringVar(value="")
+        self._remember_device_choices()
         self._slot_buttons: list[tk.Button] = []
         self._kind_buttons: list[tk.Button] = []
         self._loop_buttons: list[tk.Button] = []
@@ -1111,6 +1112,7 @@ class StreamSoundboardWidget:
             self._input_var.set("")
             self._output_var.set("")
             self._monitor_var.set(MONITOR_OFF)
+            self._remember_device_choices()
             self._mix_enabled_var.set(False)
             self.store.state.mix_enabled = False
             self._finish_startup()
@@ -1199,6 +1201,7 @@ class StreamSoundboardWidget:
         self._input_var.set("")
         self._output_var.set("")
         self._monitor_var.set(MONITOR_OFF)
+        self._remember_device_choices()
         self._input_devices = []
         self._output_devices = []
         self._output_fallback = None
@@ -1243,6 +1246,7 @@ class StreamSoundboardWidget:
             selection = ""
         self._output_var.set(selection)
         self._apply_monitor_selection(out_names, default_out=default_out)
+        self._remember_device_choices()
         self.performance.refresh_route()
         self._set_status("デバイス一覧を更新")
 
@@ -1284,24 +1288,36 @@ class StreamSoundboardWidget:
                 return d.index
         return None
 
+    def _device_vars(self):
+        return self._input_var, self._output_var, self._monitor_var
+
+    def _remember_device_choices(self) -> None:
+        self._last_device_choices = tuple(var.get() for var in self._device_vars())
+
     @preparation_only
     def _on_devices_changed(self, _event=None) -> None:
         if self._startup_pending:
             return
         if self.mixer.is_running() and not messagebox.askokcancel(
                 "機器切替", f"音源を停止して出力を {self._output_var.get()} に切り替えますか？", parent=self.root):
-            self._refresh_device_lists()
+            for var, name in zip(self._device_vars(), self._last_device_choices):
+                var.set(name)
+            self.performance.refresh_route()
             return
         self._stop_playback()
         self.store.set_input_device_name(self._input_var.get())
         self.store.set_output_device_name(self._output_var.get())
         self.store.set_monitor_device_name(self._monitor_var.get())
-        self.store.save()
+        self._remember_device_choices()
         if getattr(_event, "widget", None) is self.output_combo:
             self._output_fallback = None
+        save_warning = None
         if self.mixer.is_running() and self.store.state.mix_enabled:
-            self._start_mix()
+            save_warning = self._start_mix()
+        else:
+            self._set_status("機器の選択を更新しました")
         self.performance.refresh_route()
+        self._finish_audio_settings_change("機器切替時", save_warning)
 
     def _keep_device_choice(self, input_name: str, output_name: str, monitor_name: str) -> None:
         """読み直し後も、まだ存在する機器の選択は残す。消えた名前は一覧の初期値に任せる。"""
@@ -1344,6 +1360,7 @@ class StreamSoundboardWidget:
             self._monitor_var.set(MONITOR_OFF)
         if mon_idx == out_idx or self._is_cable_name(mon_name):
             mon_idx = None
+        self._remember_device_choices()
         output_name = self._output_var.get()
         fallback = self._output_fallback
         route = ConnectedRoute(
@@ -1410,11 +1427,22 @@ class StreamSoundboardWidget:
             return
         enabled = bool(self._mix_enabled_var.get())
         self.store.set_mix_enabled(enabled)
-        self.store.save()
         if enabled:
-            self._start_mix()
+            save_warning = self._start_mix()
         else:
             self._stop_mix()
+            save_warning = None
+        self._finish_audio_settings_change("ミックス切替時", save_warning)
+
+    def _finish_audio_settings_change(self, phase: str, save_warning: str | None) -> None:
+        # A connected mixer has already tried to save. Save once even if the
+        # desired selection was not applied to hardware (e.g. a failed connection).
+        if save_warning is None:
+            save_warning = self._save_lifecycle_settings(phase)
+        if self.store.read_only:
+            save_warning = save_warning or "設定は読み取り専用です。今回の変更は保存されません。"
+        if save_warning:
+            self._set_status(self._status_var.get(), save_warning=save_warning)
 
     def _toggle_mic_mute(self) -> None:
         self.mixer.set_mic_muted(bool(self._mic_mute_var.get()))
@@ -2859,7 +2887,7 @@ class StreamSoundboardWidget:
         self._status_var.set(text[:limit])
 
     def _save_lifecycle_settings(self, phase: str) -> str:
-        """I/O errors must not prevent the mixer becoming ready or the window closing."""
+        """Report write failures without undoing audio actions or blocking window close."""
         try:
             self.store.save()
         except OSError as exc:
