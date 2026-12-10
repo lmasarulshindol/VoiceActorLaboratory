@@ -1110,7 +1110,10 @@ class StreamSoundboardWidget:
             self._mix_enabled_var.set(False)
             self.store.state.mix_enabled = False
             self._finish_startup()
-            self._set_status("セーフ起動: 音声機器を再読込して手動接続してください")
+            message = "セーフ起動: 音声機器を再読込して手動接続してください"
+            if self.store.read_only:
+                message = f"{message}　{self.store.notice}"
+            self._set_status(message)
         elif self._background_startup:
             self._begin_startup_task("devices", self._query_devices)
         else:

@@ -172,6 +172,10 @@ class ConfigStore:
         self._ensure_listener(self.state.current_listener)
         self.history = EditHistory(self.state)
 
+    def _stop_saving(self, reason: str, error: OSError) -> None:
+        self.read_only = True
+        self.notice = f"{self.notice}　{reason}。保存を停止しました: {error}".strip()
+
     def load(self) -> SoundboardState:
         """JSONから読み込み。無い/壊れている場合は初期状態。"""
         if not self.path.exists():
@@ -187,24 +191,32 @@ class ConfigStore:
         try:
             raw = read_object(content)
         except (ValueError, UnicodeError):
-            atomic_bytes(self.path.with_suffix(".corrupt"), content)
+            try:
+                atomic_bytes(self.path.with_suffix(".corrupt"), content)
+            except OSError as exc:
+                # Never replace the only copy, even if a readable backup is found.
+                self._stop_saving("破損した設定を退避できません", exc)
             for backup in (self.path.with_suffix(".previous.json"), self.path.with_suffix(".bak")):
                 try:
                     content = backup.read_bytes()
                     raw = read_object(content)
-                    self.notice = f"設定破損。バックアップ {backup.name} を読み込みました"
+                    self.notice = f"{self.notice}　設定破損。バックアップ {backup.name} を読み込みました".strip()
                     break
                 except (OSError, ValueError):
                     continue
             else:
-                self.notice = "設定破損。元データを .corrupt に保管しました"
+                if not self.read_only:
+                    self.notice = "設定破損。元データを .corrupt に保管しました"
                 return self.state
         version = raw.get("schema_version", 0)
         if not isinstance(version, int) or version > 1:
             self.notice = "未対応の設定バージョン。保存を停止しました"
             self.read_only = True
-        elif version < 1 and not self.path.with_suffix(".bak").exists():
-            atomic_bytes(self.path.with_suffix(".bak"), content)
+        elif version < 1 and not self.read_only and not self.path.with_suffix(".bak").is_file():
+            try:
+                atomic_bytes(self.path.with_suffix(".bak"), content)
+            except OSError as exc:
+                self._stop_saving("旧設定のバックアップを作成できません", exc)
         self.original = raw
 
         listeners = raw.get("listeners") or list(DEFAULT_LISTENERS)
@@ -326,7 +338,10 @@ class ConfigStore:
         )
         self.history = EditHistory(self.state)
         if version == 0 and not self.read_only:
-            self.save()
+            try:
+                self.save()
+            except OSError as exc:
+                self._stop_saving("旧設定を更新できません", exc)
         return self.state
 
     def save(self) -> None:
