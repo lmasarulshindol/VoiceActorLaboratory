@@ -101,7 +101,8 @@ def test_ready_callback_survives_settings_write_failure(board, blocked_replace, 
     assert status.startswith(prefix) and "設定を保存できませんでした" in status
     assert "書き込み権限" in status and len(status) <= 500
     message = board._record_diagnostic.call_args.args[0]
-    assert "ミックス接続時" in message and str(phase) in message and f"Errno {code}" in message
+    # OSError renders its filename with repr(), escaping Windows path separators.
+    assert "ミックス接続時" in message and repr(str(phase)) in message and f"Errno {code}" in message
     assert board.store.path.read_bytes() == current
     assert not board.store.read_only
 

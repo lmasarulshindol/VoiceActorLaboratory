@@ -244,7 +244,8 @@ def test_native_rehearsal_buttons_select_without_autoplay(widget, monkeypatch, t
     widget.root.geometry("640x840+0+0")
     widget.root.update()
     assert widget.live_list.cue_start.winfo_viewable()
-    assert widget.live_list.cue_list.cget("selectmode") == "browse"
+    # Tcl/Tk may return an index object rather than a plain Python string.
+    assert str(widget.live_list.cue_list.cget("selectmode")) == "browse"
     widget.live_list.cue_list.selection_set(second.slot_id)
     widget.player.reset_mock()
     widget.live_list.cue_start.invoke()
@@ -260,7 +261,7 @@ def test_native_rehearsal_buttons_select_without_autoplay(widget, monkeypatch, t
     widget.performance.change_mode("本番")
     widget.root.update()
     assert not widget.live_list.cue_actions.winfo_manager()
-    assert widget.live_list.cue_list.cget("selectmode") == "none"
+    assert str(widget.live_list.cue_list.cget("selectmode")) == "none"
     assert widget.show.cue_start.instate(("disabled",))
 
 
