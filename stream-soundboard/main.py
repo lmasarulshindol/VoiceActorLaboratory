@@ -12,15 +12,33 @@ from pathlib import Path
 
 from stream_soundboard.audio_mixer import AudioMixer
 from stream_soundboard.audio_player import AudioPlayer
+from stream_soundboard.config_location import config_location, copy_legacy_config, user_data_dir
 from stream_soundboard.config_store import ConfigStore
 from stream_soundboard.widget_gui import StreamSoundboardWidget
 
 
 def default_config_path() -> Path:
-    """配布 exe は exe の隣。ファイルが無ければ空。開発時はホーム。"""
+    """インストール版・ポータブル版・ソース版で保存先を分ける。"""
+    executable = Path(sys.executable) if getattr(sys, "frozen", False) else None
+    return config_location(executable)
+
+
+def load_config(config_path: Path) -> ConfigStore:
+    store = ConfigStore(config_path)
+    adoption_notice = ""
     if getattr(sys, "frozen", False):
-        return Path(sys.executable).resolve().parent / "config.json"
-    return Path.home() / ".stream_soundboard" / "config.json"
+        legacy = Path(sys.executable).resolve().with_name("config.json")
+        if config_path != legacy:
+            try:
+                adoption_notice = copy_legacy_config(legacy, config_path)
+            except OSError as exc:
+                store.read_only = True
+                store.notice = f"旧設定を引き継げません。保存を停止しました: {exc}"
+                return store
+    store.load()
+    if not store.notice:
+        store.notice = adoption_notice
+    return store
 
 
 def is_store_python(executable: str) -> bool:
@@ -79,8 +97,7 @@ def main() -> None:
             else:
                 parser.exit(1, f"外部操作を受理できません: {exc}\n")
         return
-    store = ConfigStore(config_path)
-    store.load()
+    store = load_config(config_path)
 
     mixer = AudioMixer()
     mixer.set_mic_volume(store.state.mic_volume)
@@ -104,7 +121,7 @@ def main() -> None:
     # A writable diagnostic location even when installed in Program Files.
     diagnostic = None
     try:
-        folder = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "StreamSoundboard"
+        folder = user_data_dir()
         folder.mkdir(parents=True, exist_ok=True)
         diagnostic = (folder / "startup.log").open("w", encoding="utf-8")
         faulthandler.enable(diagnostic)
