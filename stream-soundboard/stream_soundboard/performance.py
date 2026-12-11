@@ -66,8 +66,11 @@ class PerformancePanel:
         self.channel_note = ""
         self.buffer_note = ""
         self.generation = 0
-        self.frame = ttk.Frame(board.root, padding=(8, 4))
-        self.frame.pack(fill="x", before=board.root.pack_slaves()[0])
+        # The emergency stop must remain visible even when controls scroll.
+        self.panic_row = ttk.Frame(board.root, padding=(8, 2))
+        self.panic_row.pack(fill="x", before=board._controls_view)
+        self.frame = ttk.Frame(board._controls_inner, padding=(8, 4))
+        self.frame.pack(fill="x", before=board._profile_header)
         row = ttk.Frame(self.frame)
         row.pack(fill="x")
         for name in MODES:
@@ -83,7 +86,7 @@ class PerformancePanel:
         )
         self.check_send.pack(side="left")
         self.panic = tk.Button(
-            row,
+            self.panic_row,
             text="全音源 即時停止  Esc",
             command=self.panic_stop,
             fg="white",
