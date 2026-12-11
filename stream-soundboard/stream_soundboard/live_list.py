@@ -53,6 +53,10 @@ class LiveSlots:
         self.next_page = ttk.Button(nav, text="次ページ", command=lambda: self.turn_page(1))
         self.next_page.pack(side="right")
         self.cue_frame = ttk.Frame(self.frame)
+        self.cue_actions = ttk.Frame(self.cue_frame)
+        self.cue_start = ttk.Button(self.cue_actions, text="このキューから", command=self.choose_cue)
+        self.cue_start.pack(side="left", padx=(0, 5))
+        ttk.Label(self.cue_actions, text="次の位置だけ変更（再生しません）").pack(side="left")
         self.cue_list = ttk.Treeview(self.cue_frame, show="headings", selectmode="none",
                                      columns=("number", "scene", "sound", "state"))
         for key, label, width in (("number", "順", 42), ("scene", "シーン・合図", 160),
@@ -77,10 +81,12 @@ class LiveSlots:
     def change_view(self):
         self._show_panel()
         state = self.board.store.state
-        if state.live_view != self.view.get():
+        changed = state.live_view != self.view.get()
+        if changed:
             state.live_view = self.view.get()
-            self.board.store.save()
         self.refresh(self.indices)
+        if changed:
+            self.board._save_ui_settings("本番表示切替時")
 
     def turn_page(self, step):
         self.page += step
@@ -90,7 +96,24 @@ class LiveSlots:
         if self.board.performance.mode != "準備" and 0 <= position < len(self.pad_indices):
             self.board._play_slot(self.pad_indices[position])
 
+    def choose_cue(self):
+        selected = self.cue_list.selection()
+        return self.board.performance.choose_rehearsal_cue(selected[0] if selected else None)
+
+    def _sync_cue_selection(self):
+        if self.board.performance.mode == "リハーサル":
+            self.cue_list.configure(selectmode="browse")
+            if not self.cue_actions.winfo_manager():
+                self.cue_actions.pack(side="bottom", fill="x", before=self.cue_list)
+        else:
+            self.cue_list.configure(selectmode="none")
+            selected = self.cue_list.selection()
+            if selected:
+                self.cue_list.selection_remove(*selected)
+            self.cue_actions.pack_forget()
+
     def refresh_cues(self):
+        self._sync_cue_selection()
         b = self.board
         runner = b.performance.runner
         by_id = {slot.slot_id: (i, slot) for i, slot in enumerate(b.store.get_slots())}

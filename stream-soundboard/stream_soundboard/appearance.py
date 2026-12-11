@@ -95,7 +95,7 @@ class Appearance:
         s = self.board.store.state
         s.contrast, s.compact, s.font_scale = self.high.get(), self.compact.get(), self.scale.get()
         self.apply()
-        self.board.store.save()
+        self.board._save_ui_settings("外観設定変更時")
 
     def apply(self):
         board = self.board

@@ -51,16 +51,30 @@ class SoundLibrary:
         self.favorites = tk.BooleanVar()
         row = ttk.Frame(parent)
         row.pack(fill="x")
-        ttk.Label(row, text="検索").pack(side="left")
-        self.search = ttk.Entry(row, textvariable=self.query, width=12)
+        search_group = ttk.Frame(row)
+        ttk.Label(search_group, text="検索").pack(side="left")
+        self.search = ttk.Entry(search_group, textvariable=self.query, width=12)
         self.search.pack(side="left", fill="x", expand=True, padx=3)
-        ttk.Label(row, text="カテゴリ").pack(side="left")
-        self.categories = ttk.Combobox(row, width=9, state="readonly", textvariable=self.category)
+        filter_group = ttk.Frame(row)
+        ttk.Label(filter_group, text="カテゴリ").pack(side="left")
+        self.categories = ttk.Combobox(filter_group, width=9, state="readonly", textvariable=self.category)
         self.categories.pack(side="left")
-        ttk.Checkbutton(row, text="お気に入り", variable=self.favorites, command=self.filter).pack(
+        ttk.Checkbutton(filter_group, text="お気に入り", variable=self.favorites, command=self.filter).pack(
             side="left"
         )
-        ttk.Button(row, text="事前読込", command=self.preload).pack(side="right")
+        ttk.Button(filter_group, text="事前読込", command=self.preload).pack(side="right")
+        row.columnconfigure(0, weight=1)
+        search_group.grid(row=0, column=0, sticky="ew")
+        filter_group.grid(row=0, column=1, sticky="ew")
+
+        def reflow(event):
+            narrow = event.width < search_group.winfo_reqwidth() + filter_group.winfo_reqwidth()
+            target_row, target_column = (1, 0) if narrow else (0, 1)
+            info = filter_group.grid_info()
+            if (int(info["row"]), int(info["column"])) != (target_row, target_column):
+                filter_group.grid(row=target_row, column=target_column, sticky="ew")
+
+        row.bind("<Configure>", reflow, add="+")
         self.query.trace_add("write", lambda *_: self.filter())
         self.category.trace_add("write", lambda *_: self.filter())
         m = board._context_menu
@@ -95,8 +109,8 @@ class SoundLibrary:
             b._slot_canvas.yview_moveto(0)
 
     def _changed(self):
-        self.board.store.save()
         self.board._refresh_buttons()
+        self.board._save_ui_settings("音源の分類・キー・お気に入り編集時")
 
     def edit_tags(self):
         b = self.board
@@ -155,8 +169,7 @@ class SoundLibrary:
             return "refuse_drop"
         for index, path in items:
             b.store.assign_slot(index, str(path))
-        self._changed()
-        b._set_status(f"{len(items)}音源を登録")
+        b._finish_slot_media_edit(f"{len(items)}音源を登録")
         return "copy"
 
     def key(self, path):

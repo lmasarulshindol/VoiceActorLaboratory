@@ -65,7 +65,7 @@ def show_mic_effects(board, parent):
         state = board.store.state
         state.mic_effects = MicEffectsSettings.from_dict({k: v.get() for k, v in fields.items()})
         board.mixer.mic_effects.settings = state.mic_effects
-        board.store.save()
+        board._save_ui_settings("マイク音質変更時")
         close()
 
     def reset():

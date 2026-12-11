@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 
 
-def atomic_bytes(path, content):
+def atomic_bytes(path, content, *, overwrite=True):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
@@ -14,7 +14,12 @@ def atomic_bytes(path, content):
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temp, path)
+        if overwrite:
+            os.replace(temp, path)
+        elif os.name == "nt":
+            os.rename(temp, path)  # Windows rename fails if the destination exists.
+        else:
+            os.link(temp, path)  # POSIX rename would overwrite an existing destination.
     finally:
         Path(temp).unlink(missing_ok=True)
 

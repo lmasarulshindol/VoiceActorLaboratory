@@ -54,12 +54,15 @@ class ShowControls:
         board._context_menu.insert_command(0, label="キューシートに追加", command=self.append_cue)
 
     def toggle(self, key, var):
-        state = self.board.store.state
-        if self.board.performance.mode == "準備":
-            self.board._stop_playback()
-            setattr(state, key, bool(var.get()))
-            self.board.store.save()
+        b = self.board
+        state = b.store.state
+        if b.performance.mode != "準備":
+            var.set(getattr(state, key))
+            return
+        b._stop_playback()
+        setattr(state, key, bool(var.get()))
         var.set(getattr(state, key))
+        b._save_ui_settings("公演設定切替時")
 
     def fade_time(self):
         b = self.board
@@ -75,7 +78,7 @@ class ShowControls:
         )
         if seconds is not None:
             b.store.state.fade_seconds = seconds
-            b.store.save()
+            b._save_ui_settings("フェード設定変更時")
 
     def profile_type(self):
         b = self.board
@@ -90,8 +93,8 @@ class ShowControls:
         )
         if purpose and purpose.strip():
             b.store.state.profile_types[name] = purpose.strip()
-            b.store.save()
             b.performance.refresh()
+            b._save_ui_settings("プロファイル用途変更時")
 
     def append_cue(self):
         b = self.board
@@ -99,13 +102,18 @@ class ShowControls:
             slot = b.store.get_slots()[b._context_index]
             if slot.is_assigned():
                 b.store.cues().append(Cue(slot.slot_id))
-                self.changed()
-                b._set_status(f"キュー {len(b.store.cues())} に追加")
+                self.changed(f"キュー {len(b.store.cues())} に追加")
 
-    def changed(self):
-        self.board.store.save()
-        self.board.performance.refresh()
+    def changed(self, status="キューシートを更新しました"):
+        b = self.board
+        runner = b.performance.runner
+        if runner.pending and runner.order != tuple(cue.cue_id for cue in b.store.sequence()):
+            b.cancel_cue_request()
+        b.performance.refresh()
+        if hasattr(b, "live_list"):
+            b.live_list.refresh_cues()
         self.render()
+        b._save_ui_settings("キューシート編集時", status)
 
     def open_sheet(self):
         if self.sheet_window and self.sheet_window.winfo_exists():
@@ -115,15 +123,20 @@ class ShowControls:
         b = self.board
         win = self.sheet_window = tk.Toplevel(b.root)
         win.title("キューシート")
-        self.tree = ttk.Treeview(win, columns=("scene", "sound", "line", "state"), show="headings")
+        self.tree = ttk.Treeview(
+            win, columns=("scene", "sound", "line", "state", "number"),
+            displaycolumns=("number", "scene", "sound", "line", "state"),
+            show="headings", selectmode="browse",
+        )
         for key, title, width in (
             ("scene", "シーン", 110),
             ("sound", "音源", 160),
             ("line", "台本の合図", 220),
             ("state", "進行", 85),
+            ("number", "順", 40),
         ):
             self.tree.heading(key, text=title)
-            self.tree.column(key, width=width)
+            self.tree.column(key, width=width, stretch=key != "number")
         self.tree.pack(fill="both", expand=True)
         row = ttk.Frame(win)
         row.pack(fill="x")
@@ -134,8 +147,14 @@ class ShowControls:
         ):
             ttk.Button(row, text=title, command=fn).pack(side="left")
         ttk.Button(row, text="シーン・台本の合図", command=self.edit_script).pack(side="left")
+        self.cue_start = ttk.Button(row, text="このキューから（再生しない）", command=self.choose_cue)
+        self.cue_start.pack(side="right")
         self.sheet_toolbar = row
         self.render()
+
+    def choose_cue(self):
+        selected = self.tree.selection() if self.tree is not None else ()
+        return self.board.performance.choose_rehearsal_cue(selected[0] if selected else None)
 
     def edit_script(self):
         b = self.board
@@ -168,27 +187,29 @@ class ShowControls:
         ids = self.tree.selection()
         if b.performance.mode != "準備" or not ids:
             return
+        current = b.store.sequence()
+        index = next((i for i, cue in enumerate(current) if cue.cue_id == ids[0]), None)
+        if index is None or (delta and not 0 <= index + delta < len(current)):
+            return
         sheet = b.store.cues()
         if not sheet:
-            sheet.extend(b.store.sequence())
-        for i, cue in enumerate(sheet):
-            if cue.cue_id == ids[0]:
-                if delta and 0 <= i + delta < len(sheet):
-                    sheet.insert(i + delta, sheet.pop(i))
-                elif not delta:
-                    sheet.pop(i)
-                self.changed()
-                break
+            sheet.extend(current)
+        cue = sheet.pop(index)
+        if delta:
+            sheet.insert(index + delta, cue)
+        self.changed()
 
     def render(self):
         if not self.tree or not self.tree.winfo_exists():
             return
         b = self.board
+        if hasattr(self, "cue_start"):
+            self.cue_start.configure(state="normal" if b.performance.mode == "リハーサル" else "disabled")
         selected = self.tree.selection()
         self.tree.delete(*self.tree.get_children())
         slots = {s.slot_id: s.display_label(i) for i, s in enumerate(b.store.get_slots())}
         runner = b.performance.runner
-        for cue in b.store.sequence():
+        for position, cue in enumerate(b.store.sequence(), start=1):
             state = runner.states.get(cue.cue_id, "待機")
             if cue.cue_id == runner.current:
                 state = f"次・{state}"
@@ -198,7 +219,7 @@ class ShowControls:
                 "",
                 "end",
                 iid=cue.cue_id,
-                values=(cue.scene, slots.get(cue.slot_id, "枠なし"), cue.line, state),
+                values=(cue.scene, slots.get(cue.slot_id, "枠なし"), cue.line, state, f"{position:02}"),
             )
         if selected and self.tree.exists(selected[0]):
             self.tree.selection_set(selected[0])

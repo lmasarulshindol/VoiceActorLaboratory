@@ -201,7 +201,8 @@ A. config.previous.json は直前の有効な設定、config.bak は旧形式移
    破損ファイルを config.corrupt に退避して復旧します。手動復元はアプリ終了中に行います。
 
 Q. 設定はどこに保存される？
-A. 配布した exe は、exe と同じフォルダの config.json。最初は空で、zip には入れない。
+A. インストール版は %LOCALAPPDATA%\\StreamSoundboard\\config.json。
+   ポータブル版は、exe と同じフォルダの config.json。
    ソースから起動したときは %USERPROFILE%\\.stream_soundboard\\config.json
 """
 
@@ -213,7 +214,8 @@ ABOUT = f"""【{APP_NAME}】
 マイクと効果音を仮想ケーブルへミックスして送り出します。
 
 設定ファイル:
-  配布した exe は、exe と同じフォルダの config.json（最初は空）
+  インストール版は %LOCALAPPDATA%\\StreamSoundboard\\config.json
+  ポータブル版は、exe と同じフォルダの config.json
   ソースから起動したときは %USERPROFILE%\\.stream_soundboard\\config.json
 
 VB-CABLE 公式:

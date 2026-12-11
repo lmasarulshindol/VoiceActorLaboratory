@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import tkinter as tk
+from dataclasses import dataclass
 from functools import wraps
 from pathlib import Path
 from tkinter import messagebox, ttk
@@ -12,6 +13,21 @@ from .cues import CueRunner
 
 MODES = ("準備", "リハーサル", "本番")
 INPUT_CLASSES = {"Entry", "TEntry", "Text", "Spinbox", "TSpinbox", "TCombobox", "Listbox"}
+
+
+@dataclass(frozen=True)
+class ConnectedRoute:
+    """Names of the devices passed to the last successful mixer start."""
+
+    input: str
+    output: str
+    monitor: str
+    fallback: str = ""
+
+
+def _device_label(name: str) -> str:
+    # Full device names remain available in the settings selectors.
+    return name if len(name) <= 24 else name[:23] + "…"
 
 
 def preparation_only(fn):
@@ -50,8 +66,11 @@ class PerformancePanel:
         self.channel_note = ""
         self.buffer_note = ""
         self.generation = 0
-        self.frame = ttk.Frame(board.root, padding=(8, 4))
-        self.frame.pack(fill="x", before=board.root.pack_slaves()[0])
+        # The emergency stop must remain visible even when controls scroll.
+        self.panic_row = ttk.Frame(board.root, padding=(8, 2))
+        self.panic_row.pack(fill="x", before=board._controls_view)
+        self.frame = ttk.Frame(board._controls_inner, padding=(8, 4))
+        self.frame.pack(fill="x", before=board._profile_header)
         row = ttk.Frame(self.frame)
         row.pack(fill="x")
         for name in MODES:
@@ -67,7 +86,7 @@ class PerformancePanel:
         )
         self.check_send.pack(side="left")
         self.panic = tk.Button(
-            row,
+            self.panic_row,
             text="全音源 即時停止  Esc",
             command=self.panic_stop,
             fg="white",
@@ -80,10 +99,12 @@ class PerformancePanel:
         status = ttk.Frame(self.frame)
         status.pack(fill="x")
         self.route = tk.StringVar()
-        ttk.Label(status, textvariable=self.route, wraplength=550).pack(
-            side="left", fill="x", expand=True
-        )
         ttk.Button(status, text="再接続", command=self.reconnect).pack(side="right")
+        self.route_label = ttk.Label(status, textvariable=self.route, wraplength=440, justify="left")
+        self.route_label.pack(side="left", fill="x", expand=True)
+        self.route_label.bind(
+            "<Configure>", lambda e: self.route_label.configure(wraplength=max(80, e.width - 4))
+        )
         meters = ttk.Frame(self.frame)
         meters.pack(fill="x")
         self.meter_labels = {}
@@ -126,7 +147,7 @@ class PerformancePanel:
     def set_limit(self, value):
         if self.mode == "準備":
             self.board.mixer.ceiling = self.board.store.state.limiter_ceiling = value
-            self.board.store.save()
+            self.board._save_ui_settings("リミッター設定変更時")
         self.limit.set(str(self.board.store.state.limiter_ceiling))
 
     def install_keys(self):
@@ -144,6 +165,15 @@ class PerformancePanel:
         install(root)
 
     def _key(self, event):
+        if event.keysym.lower() == "space":
+            live = getattr(self.board, "live_list", None)
+            if live is not None and (
+                event.widget is live.cue_start
+                or (self.mode == "リハーサル" and event.widget is live.cue_list)
+            ):
+                # Let Tk handle focused rehearsal controls; Space elsewhere
+                # should retain the existing Play/Next shortcut.
+                return
         if event.state & 0x4:
             key = event.keysym.lower()
             if key in ("z", "y") and event.widget.winfo_class() not in INPUT_CLASSES:
@@ -315,6 +345,46 @@ class PerformancePanel:
             self.runner.finish(ticket, False)
         self.refresh()
 
+    def choose_rehearsal_cue(self, cue_id: str | None) -> bool:
+        b = self.board
+        if self.mode != "リハーサル":
+            b._set_status("開始位置を選べるのはリハーサル中だけです")
+            return False
+        if self.runner.pending:
+            b._set_status("キューの再生準備中です。完了後に選び直してください")
+            return False
+        sheet = b.store.sequence()
+        if not sheet:
+            b._set_status("キューがありません。準備で音源を割り当ててください")
+            return False
+        if not cue_id:
+            b._set_status("開始したいキューの行を選んでください")
+            return False
+        cue = next((entry for entry in sheet if entry.cue_id == cue_id), None)
+        if cue is None:
+            b._set_status("このキューは見つかりません。選び直してください")
+            return False
+        slots = b.store.get_slots()
+        index = next((i for i, slot in enumerate(slots) if slot.slot_id == cue.slot_id), None)
+        if index is None or not slots[index].is_assigned():
+            b._set_status("このキューに音源がありません。準備で割り当ててください")
+            return False
+        slot = slots[index]
+        try:
+            available = Path(slot.audio_path).is_file()
+        except OSError:
+            available = False
+        if not available:
+            b._set_status("このキューの音源が見つかりません。準備で再割当してください")
+            return False
+
+        self.runner.sync(sheet)
+        if not self.runner.set_next(cue_id):
+            return False
+        b._refresh_buttons()
+        b._set_status(f"次は {self.runner.cursor + 1}番「{slot.display_label(index)}」。再生は「再生・次へ」")
+        return True
+
     def skip(self):
         self.board.cancel_cue_request()
         self.runner.skip()
@@ -325,17 +395,72 @@ class PerformancePanel:
         self.runner.back()
         self.board._refresh_buttons()
 
+    def refresh_route(self):
+        b = self.board
+        if self.mode == "準備":
+            route = self._preparation_route()
+            status = f"{self.fault}\n{route}" if self.fault else route
+            if b.mixer.is_running():
+                channel = f"　{self.channel_note}" if self.channel_note else ""
+                status += f"{channel}{self.buffer_note}"
+        else:
+            target = b._output_var.get() or "未選択"
+            route = "マイクに合成" if self.sends_to_mic() else "自己モニター試聴"
+            if not b.store.state.mix_enabled:
+                route = "端末の既定出力で試聴・送出停止"
+            profile = b.store.state.current_listener
+            profile_type = b.store.state.profile_types.get(profile, "リスナー")
+            status = self.fault or (
+                f"{self.mode}・編集ロック　{profile_type}「{profile}」　"
+                f"{route}　出力: {target}　{self.channel_note}{self.buffer_note}"
+            )
+        if status != self.route.get():
+            self.route.set(status)
+
+    def _preparation_route(self) -> str:
+        b = self.board
+        selected_input = b._input_var.get()
+        selected_output = b._output_var.get()
+        selected_monitor = b._monitor_var.get()
+        mic = f"マイク選択: {_device_label(selected_input or '未選択')}"
+        if b._startup_pending or selected_input == "読込中…":
+            return f"{mic}　音声機器を確認中…"
+        running = b.mixer.is_running()
+        active = b._connected_audio_route if running else None
+        if active is None:
+            if not b.store.state.mix_enabled and not running:
+                return f"{mic}　ミックス出力: 停止\n端末の既定出力で試聴（BGM/SEのみ）"
+            connection = "接続先不明" if running else "未接続"
+            mix = f"ミックス出力: {connection}（選択: {_device_label(selected_output or 'なし')}）"
+            if b._output_fallback and b._output_fallback[0] == selected_output:
+                mix += f" [{b._output_fallback[1]}]"
+            monitor = _device_label(selected_monitor or "なし")
+            return f"{mic}　{mix}\n自己モニター: {connection}（選択: {monitor}）"
+
+        if active.input != selected_input:
+            mic += f"（使用中: {_device_label(active.input)}）"
+        if b._mic_mute_var.get():
+            mic += "・ミュート"
+        app_audio = "BGM/SEをマイクに合成" if self.sends_to_mic() else "マイクのみ・BGM/SEなし"
+        mix = f"ミックス出力: {_device_label(active.output)}（{app_audio}）"
+        if active.fallback:
+            mix += f" [{active.fallback}]"
+        if active.output != selected_output:
+            mix += f" / 次の選択: {_device_label(selected_output or 'なし')}"
+        monitor_error = b.mixer.monitor_error
+        if isinstance(monitor_error, str) and monitor_error:
+            monitor = "接続できません"
+        elif active.monitor:
+            monitor = f"{_device_label(active.monitor)}（再生時のBGM/SEのみ）"
+        else:
+            monitor = "なし（別出力なし）"
+        if not self.sends_to_mic():
+            monitor += "・自己モニター試聴" if active.monitor and not monitor_error else "・BGM/SEの試聴先なし"
+        return f"{mic}　{mix}\n自己モニター: {monitor}　配信先への到達は未確認"
+
     def refresh(self):
         b = self.board
-        target = b._output_var.get() or "未選択"
-        route = "マイクに合成" if self.sends_to_mic() else "自己モニター試聴"
-        if not b.store.state.mix_enabled:
-            route = "端末の既定出力で試聴・送出停止"
-        lock = "編集可" if self.mode == "準備" else "編集ロック"
-        self.route.set(
-            self.fault
-            or f"{self.mode}・{lock}　{b.store.state.profile_types.get(b.store.state.current_listener, 'リスナー')}「{b.store.state.current_listener}」　{route}　出力: {target}　{self.channel_note}{self.buffer_note}"
-        )
+        self.refresh_route()
         sheet = b.store.sequence()
         self.runner.sync(sheet)
         if self.runner.current:
@@ -388,9 +513,10 @@ class PerformancePanel:
             return
         self.panic_stop()
         b.mixer.stop()
-        b._start_mix(reset_host=True)
+        save_warning = b._start_mix(reset_host=True)
         if b.mixer.is_running():
             self.fault = ""
         elif not self.fault:
             self.fault = "再接続失敗。準備モードで出力機器を確認してください"
         self.refresh()
+        return save_warning
