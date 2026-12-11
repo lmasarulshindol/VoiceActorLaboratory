@@ -51,16 +51,30 @@ class SoundLibrary:
         self.favorites = tk.BooleanVar()
         row = ttk.Frame(parent)
         row.pack(fill="x")
-        ttk.Label(row, text="検索").pack(side="left")
-        self.search = ttk.Entry(row, textvariable=self.query, width=12)
+        search_group = ttk.Frame(row)
+        ttk.Label(search_group, text="検索").pack(side="left")
+        self.search = ttk.Entry(search_group, textvariable=self.query, width=12)
         self.search.pack(side="left", fill="x", expand=True, padx=3)
-        ttk.Label(row, text="カテゴリ").pack(side="left")
-        self.categories = ttk.Combobox(row, width=9, state="readonly", textvariable=self.category)
+        filter_group = ttk.Frame(row)
+        ttk.Label(filter_group, text="カテゴリ").pack(side="left")
+        self.categories = ttk.Combobox(filter_group, width=9, state="readonly", textvariable=self.category)
         self.categories.pack(side="left")
-        ttk.Checkbutton(row, text="お気に入り", variable=self.favorites, command=self.filter).pack(
+        ttk.Checkbutton(filter_group, text="お気に入り", variable=self.favorites, command=self.filter).pack(
             side="left"
         )
-        ttk.Button(row, text="事前読込", command=self.preload).pack(side="right")
+        ttk.Button(filter_group, text="事前読込", command=self.preload).pack(side="right")
+        row.columnconfigure(0, weight=1)
+        search_group.grid(row=0, column=0, sticky="ew")
+        filter_group.grid(row=0, column=1, sticky="ew")
+
+        def reflow(event):
+            narrow = event.width < search_group.winfo_reqwidth() + filter_group.winfo_reqwidth()
+            target_row, target_column = (1, 0) if narrow else (0, 1)
+            info = filter_group.grid_info()
+            if (int(info["row"]), int(info["column"])) != (target_row, target_column):
+                filter_group.grid(row=target_row, column=target_column, sticky="ew")
+
+        row.bind("<Configure>", reflow, add="+")
         self.query.trace_add("write", lambda *_: self.filter())
         self.category.trace_add("write", lambda *_: self.filter())
         m = board._context_menu
