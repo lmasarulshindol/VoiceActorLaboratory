@@ -195,6 +195,9 @@ class StreamSoundboardWidget:
         self.mixer_view = MixerView(self)
         self.appearance = Appearance(self)
         self.performance.install_keys()
+        self.root.bind("<Configure>", self._schedule_layout, add="+")
+        self.root.bind("<FocusIn>", self._reveal_control, add="+")
+        self._schedule_layout()
         self.library.bind_drop()
         self._menubar.add_command(label="音声処理", command=lambda: show_audio_settings(self))
         self.mixer.dynamics.settings = self.store.state.dynamics
@@ -346,9 +349,32 @@ class StreamSoundboardWidget:
 
     def _build_ui(self) -> None:
         pad = {"padx": 10, "pady": 3}
+        # Reserve a separate viewport for controls so they cannot consume the list.
+        self._layout_pending = False
+        self._controls_view = tk.Frame(self.root, bg=BG)
+        self._controls_view.pack(fill="x")
+        self._controls_view.columnconfigure(0, weight=1)
+        self._controls_canvas = tk.Canvas(self._controls_view, bg=BG, bd=0,
+                                          highlightthickness=0, height=120, width=1)
+        self._controls_canvas.grid(row=0, column=0, sticky="ew")
+        vertical = ttk.Scrollbar(self._controls_view, orient="vertical",
+                                 command=self._controls_canvas.yview)
+        vertical.grid(row=0, column=1, sticky="ns")
+        self._controls_horizontal = ttk.Scrollbar(self._controls_view, orient="horizontal",
+                                                  command=self._controls_canvas.xview)
+        self._controls_horizontal.grid(row=1, column=0, sticky="ew")
+        self._controls_canvas.configure(yscrollcommand=vertical.set,
+                                        xscrollcommand=self._controls_horizontal.set)
+        self._controls_inner = tk.Frame(self._controls_canvas, bg=BG)
+        self._controls_window = self._controls_canvas.create_window(
+            (0, 0), window=self._controls_inner, anchor="nw")
+        for w in (self._controls_inner, self._controls_canvas):
+            w.bind("<Configure>", self._schedule_layout, add="+")
+        self._controls_canvas.bind("<MouseWheel>", self._scroll_controls)
+        self._controls_inner.bind("<MouseWheel>", self._scroll_controls)
 
         # --- リスナー（常に表示） ---
-        header = self._profile_header = tk.Frame(self.root, bg=BG)
+        header = self._profile_header = tk.Frame(self._controls_inner, bg=BG)
         header.pack(fill="x", **pad)
         self._label(header, "プロファイル（作品・企画・リスナー）").pack(fill="x")
         row = tk.Frame(header, bg=BG)
@@ -373,7 +399,7 @@ class StreamSoundboardWidget:
             button.pack(side="left", padx=(4 if text == "+" else 2, 0))
 
         self._settings_toggle = tk.Button(
-            self.root,
+            self._controls_inner,
             text="設定を表示",
             command=self._toggle_settings,
             bg=BTN_BG,
@@ -387,7 +413,7 @@ class StreamSoundboardWidget:
         self._settings_toggle.pack(fill="x", padx=10, pady=(0, 2))
 
         # 機器とボイスチェンジはたたんでおき、音声の選択欄を広くする
-        self._settings_frame = tk.Frame(self.root, bg=BG)
+        self._settings_frame = tk.Frame(self._controls_inner, bg=BG)
 
         # --- ミックスデバイス ---
         devices = tk.Frame(self._settings_frame, bg=BG)
@@ -492,7 +518,7 @@ class StreamSoundboardWidget:
         ).pack(side="left", padx=(4, 0))
 
         # --- 再生中に使う操作 ---
-        self._live_controls = tk.Frame(self.root, bg=BG)
+        self._live_controls = tk.Frame(self._controls_inner, bg=BG)
         self._live_controls.pack(fill="x", **pad)
         opts = self._live_controls
 
@@ -815,7 +841,7 @@ class StreamSoundboardWidget:
         self._build_slot_list(body)
         self.live_list = LiveSlots(self, body)
 
-        footer = tk.Frame(self.root, bg=BG)
+        footer = self._layout_footer = tk.Frame(self.root, bg=BG)
         footer.pack(side="bottom", before=body, fill="x", padx=10, pady=(0, 4))
         tk.Label(
             footer,
@@ -827,6 +853,66 @@ class StreamSoundboardWidget:
             wraplength=WINDOW_WIDTH - 24,
         ).pack(fill="x")
 
+
+    def _schedule_layout(self, _event=None) -> None:
+        if not self._layout_pending:
+            self._layout_pending = True
+            self.root.after_idle(self._resize_controls)
+
+    def _resize_controls(self) -> None:
+        self._layout_pending = False
+        canvas = self._controls_canvas
+        if not canvas.winfo_exists():
+            return
+        width = max(1, canvas.winfo_width())
+        # Keep a usable width for the densely packed transport and mixer controls.
+        content_width = max(width, 640)
+        canvas.itemconfigure(self._controls_window, width=content_width)
+        if content_width > width:
+            self._controls_horizontal.grid()
+            horizontal_height = self._controls_horizontal.winfo_reqheight()
+        else:
+            self._controls_horizontal.grid_remove()
+            horizontal_height = 0
+        content_height = self._controls_inner.winfo_reqheight()
+        canvas.configure(scrollregion=(0, 0, content_width, content_height))
+        height = self.root.winfo_height()
+        if height <= 1:  # An initially withdrawn window has no actual geometry.
+            return
+        fixed = self._layout_footer.winfo_reqheight()
+        if hasattr(self, "performance"):
+            fixed += self.performance.panic_row.winfo_reqheight()
+        reserve = min(260, max(160, int(height * 0.38)))
+        available = max(60, height - fixed - reserve - horizontal_height - 16)
+        target = min(content_height, available)
+        if int(canvas.cget("height")) != target:
+            canvas.configure(height=target)
+
+    def _scroll_controls(self, event):
+        self._controls_canvas.yview_scroll(int(-event.delta / 120), "units")
+        return "break"
+
+    def _reveal_control(self, event) -> None:
+        # Keyboard traversal must not land on an invisible control.
+        w = event.widget
+        parent = w
+        while parent is not None and parent is not self._controls_inner:
+            parent = getattr(parent, "master", None)
+        if parent is None or w is self._controls_inner:
+            return
+        canvas = self._controls_canvas
+        for axis, position, size, extent, view in (
+            ("x", w.winfo_rootx() - self._controls_inner.winfo_rootx(),
+             w.winfo_width(), self._controls_inner.winfo_width(), canvas.winfo_width()),
+            ("y", w.winfo_rooty() - self._controls_inner.winfo_rooty(),
+             w.winfo_height(), self._controls_inner.winfo_height(), canvas.winfo_height()),
+        ):
+            if extent <= view:
+                continue
+            current = getattr(canvas, axis + "view")()[0] * extent
+            if position < current or position + size > current + view:
+                offset = position if position < current else position + size - view
+                getattr(canvas, axis + "view_moveto")(max(0, offset) / extent)
 
     def _build_slot_list(self, parent: tk.Frame) -> None:
         """スロットを1つの一覧にする。先頭のアイコンで BGM と SE を切り替える。"""
