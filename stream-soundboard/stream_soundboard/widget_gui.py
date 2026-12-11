@@ -866,7 +866,7 @@ class StreamSoundboardWidget:
             return
         width = max(1, canvas.winfo_width())
         # Keep a usable width for the densely packed transport and mixer controls.
-        content_width = max(width, 640)
+        content_width = max(width, self._controls_inner.winfo_reqwidth(), 640)
         canvas.itemconfigure(self._controls_window, width=content_width)
         if content_width > width:
             self._controls_horizontal.grid()
@@ -930,8 +930,9 @@ class StreamSoundboardWidget:
         section.pack(fill="both", expand=True, pady=(6, 0))
         self._section_frame = section
 
-        canvas = tk.Canvas(section, bg=BG, highlightthickness=0, bd=0, height=640)
+        canvas = tk.Canvas(section, bg=BG, highlightthickness=0, bd=0, height=160)
         scroll = ttk.Scrollbar(section, orient="vertical", command=canvas.yview)
+        self._slot_horizontal = ttk.Scrollbar(section, orient="horizontal", command=canvas.xview)
         inner = tk.Frame(canvas, bg=BG)
         window_id = canvas.create_window((0, 0), window=inner, anchor="nw")
 
@@ -939,14 +940,14 @@ class StreamSoundboardWidget:
             canvas.configure(scrollregion=canvas.bbox("all"))
 
         def _on_canvas(event: tk.Event) -> None:
-            canvas.itemconfigure(window_id, width=event.width)
-            self._fit_slot_buttons(event.width)
+            self._fit_slot_areas()
 
         inner.bind("<Configure>", _on_inner)
         canvas.bind("<Configure>", _on_canvas)
-        canvas.configure(yscrollcommand=scroll.set)
-        canvas.pack(side="left", fill="both", expand=True, padx=(6, 0), pady=4)
+        canvas.configure(yscrollcommand=scroll.set, xscrollcommand=self._slot_horizontal.set)
+        self._slot_horizontal.pack(side="bottom", fill="x")
         scroll.pack(side="right", fill="y", pady=4)
+        canvas.pack(side="left", fill="both", expand=True, padx=(6, 0), pady=4)
         self._slot_canvas = canvas
         self._slot_window = window_id
 
@@ -1145,9 +1146,15 @@ class StreamSoundboardWidget:
             return
         if width <= 1:
             return
+        content_width = max(width, round(640 * self.store.state.font_scale))
         if self._slot_window is not None:
-            canvas.itemconfigure(self._slot_window, width=width)
-        self._fit_slot_buttons(width)
+            canvas.itemconfigure(self._slot_window, width=content_width)
+        if content_width > width:
+            if not self._slot_horizontal.winfo_manager():
+                self._slot_horizontal.pack(side="bottom", fill="x", before=canvas.master.pack_slaves()[0])
+        elif self._slot_horizontal.winfo_manager():
+            self._slot_horizontal.pack_forget()
+        self._fit_slot_buttons(content_width)
 
     def _fit_slot_buttons(self, width: int) -> None:
         wrap = max(180, int(width * 0.5))
