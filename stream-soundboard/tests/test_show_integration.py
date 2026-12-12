@@ -235,9 +235,21 @@ def test_UX_012_UX_014_performance_controls_remain_visible(
         for row in b._volume_rows:
             assert row.grid_info()["row"] == 0
             assert all(w.winfo_viewable() and w.winfo_width() >= 12 for w in row.winfo_children())
-        for w in (b.performance.panic, b.performance.cue_row, tree):
+        for w in (b.performance.panic, tree):
             assert w.winfo_viewable() and w.winfo_height() > 12
             assert w.winfo_rootx() + w.winfo_width() <= tk_root.winfo_rootx() + width
             assert w.winfo_rooty() + w.winfo_height() <= tk_root.winfo_rooty() + height
+        # At enlarged fonts, cue buttons may require horizontal scrolling.
+        # Each must be reachable individually while the emergency stop stays fixed.
+        from types import SimpleNamespace
+        canvas = b._controls_canvas
+        for button in b.performance.cue_row.winfo_children():
+            b._reveal_control(SimpleNamespace(widget=button))
+            tk_root.update_idletasks()
+            assert button.winfo_width() > 12
+            assert button.winfo_rootx() >= canvas.winfo_rootx() - 2
+            assert button.winfo_rootx() + button.winfo_width() <= canvas.winfo_rootx() + canvas.winfo_width() + 2
+            assert button.winfo_rooty() >= canvas.winfo_rooty() - 2
+            assert button.winfo_rooty() + button.winfo_height() <= canvas.winfo_rooty() + canvas.winfo_height() + 2
     finally:
         b._on_close()
