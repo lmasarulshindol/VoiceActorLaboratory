@@ -67,3 +67,36 @@ def test_slot_grip_changes_all_rows_and_saves(widget):
     assert b._slot_buttons[0].winfo_width() > old
     assert b._slot_buttons[0].winfo_width() == b._slot_buttons[1].winfo_width()
     assert ConfigStore(b.store.path).load().slot_width_ratio == b.store.state.slot_width_ratio
+
+
+def test_display_presets_switch_and_preserve_settings(widget):
+    b = widget
+    a = b.appearance
+    state = b.store.state
+    state.slot_width_ratio = .72
+    b.root.deiconify()
+    b.root.update()
+    a.compact.set(True)
+    a.update()
+    a.set_display_preset("simple")
+    b.root.update()
+    expected_hidden = {"cues", "wave", "devices", "voice", "presets"}
+    assert set(state.hidden_panels) == expected_hidden
+    assert not state.compact
+    for key, widgets in a.panel_widgets.items():
+        assert a.panel_vars[key].get() == (key not in expected_hidden)
+        assert all(bool(w.winfo_manager()) == (key not in expected_hidden) for w in widgets)
+    assert state.slot_width_ratio == .72
+    assert b.performance.panic.winfo_ismapped()
+    assert b._section_frame.winfo_manager() == "pack"
+    assert set(ConfigStore(b.store.path).load().hidden_panels) == expected_hidden
+    a.set_display_preset("all")
+    b.root.update()
+    assert state.hidden_panels == []
+    assert all(v.get() for v in a.panel_vars.values())
+    assert all(w.winfo_manager() == "pack" for ws in a.panel_widgets.values() for w in ws)
+    assert state.slot_width_ratio == .72
+    assert ConfigStore(b.store.path).load().hidden_panels == []
+    a.panel_vars["wave"].set(False)
+    a.update_panels()
+    assert state.hidden_panels == ["wave"]
