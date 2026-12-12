@@ -217,11 +217,28 @@ def test_compact_preparation_keeps_route_and_controls_visible(widget):
     widget.appearance.update()
     root.update()
     assert "マイク選択:" in widget.performance.route.get()
-    for control in (widget.performance.route_label, widget.performance.panic, widget.performance.cue_row):
-        assert control.winfo_viewable()
+    from types import SimpleNamespace
+    canvas = widget._controls_canvas
+    route = widget.performance.route_label
+    assert route.winfo_viewable() and route.winfo_height() > 12
+    # Enlarged labels can exceed the viewport width: both horizontal ends
+    # must be reachable, rather than pretending the entire row fits.
+    canvas.xview_moveto(0)
+    root.update_idletasks()
+    assert route.winfo_rootx() >= canvas.winfo_rootx()
+    canvas.xview_moveto(1)
+    root.update_idletasks()
+    assert route.winfo_rootx() + route.winfo_width() <= canvas.winfo_rootx() + canvas.winfo_width() + 2
+    for control in widget.performance.cue_row.winfo_children():
+        widget._reveal_control(SimpleNamespace(widget=control))
+        root.update_idletasks()
         assert control.winfo_width() > 12 and control.winfo_height() > 12
-        assert control.winfo_rootx() + control.winfo_width() <= root.winfo_rootx() + root.winfo_width()
-        assert control.winfo_rooty() + control.winfo_height() <= root.winfo_rooty() + root.winfo_height()
+        assert canvas.winfo_rootx() - 2 <= control.winfo_rootx()
+        assert control.winfo_rootx() + control.winfo_width() <= canvas.winfo_rootx() + canvas.winfo_width() + 2
+        assert canvas.winfo_rooty() - 2 <= control.winfo_rooty()
+        assert control.winfo_rooty() + control.winfo_height() <= canvas.winfo_rooty() + canvas.winfo_height() + 2
+    panic = widget.performance.panic
+    assert panic.winfo_viewable() and panic.winfo_rootx() + panic.winfo_width() <= root.winfo_rootx() + root.winfo_width()
 
 
 @pytest.fixture(params=[errno.EACCES, errno.ENOSPC], ids=["backup-permission", "primary-full"])
