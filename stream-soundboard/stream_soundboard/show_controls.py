@@ -15,7 +15,7 @@ class ShowControls:
         self.sheet_window = None
         self.tree = None
         self.selection = tk.StringVar()
-        row = ttk.Frame(board.performance.frame)
+        row = self.frame = ttk.Frame(board.performance.frame)
         row.pack(fill="x")
         self.now = tk.StringVar(value="BGM 停止　SE 停止")
         ttk.Label(row, textvariable=self.now).pack(side="left", fill="x", expand=True)
