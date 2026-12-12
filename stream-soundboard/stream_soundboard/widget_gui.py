@@ -530,7 +530,7 @@ class StreamSoundboardWidget:
         self._live_controls.pack(fill="x", **pad)
         opts = self._live_controls
 
-        check_row = tk.Frame(opts, bg=BG)
+        check_row = self._options_row = tk.Frame(opts, bg=BG)
         check_row.pack(fill="x")
         for text, var, cmd in (
             ("最前面", self._always_on_top_var, self._toggle_always_on_top),
@@ -554,7 +554,7 @@ class StreamSoundboardWidget:
             if text in ("ミックス", "再生確認"):
                 self._edit_widgets.append(button)
 
-        volume_bank = tk.Frame(opts, bg=BG)
+        volume_bank = self._volume_bank = tk.Frame(opts, bg=BG)
         volume_bank.pack(fill="x", pady=(2, 0))
         volume_bank.columnconfigure((0, 1, 2), weight=1, uniform="level")
         self._volume_rows = []
@@ -978,8 +978,9 @@ class StreamSoundboardWidget:
         self._slot_canvas = canvas
         self._slot_window = window_id
 
-        header = tk.Frame(inner, bg=BG)
+        header = self._slot_header = tk.Frame(inner, bg=BG)
         header.pack(fill="x", pady=(0, 2))
+        self._slot_rows = []
         header.columnconfigure(3, weight=3)
         header.columnconfigure(5, weight=2)
         tk.Label(
@@ -991,9 +992,14 @@ class StreamSoundboardWidget:
         tk.Label(
             header, text="音量", fg=FG_DIM, bg=BG, font=("Segoe UI", 8), anchor="w"
         ).grid(row=0, column=2, sticky="w", padx=(4, 0))
-        tk.Label(
-            header, text="音声", fg=FG_DIM, bg=BG, font=("Segoe UI", 8), anchor="w"
-        ).grid(row=0, column=3, sticky="ew", padx=(6, 0))
+        title_cell = tk.Frame(header, bg=BG)
+        title_cell.grid(row=0, column=3, sticky="ew", padx=(0, 6))
+        self._slot_grip = tk.Label(title_cell, text="↔", bg=BTN_BG, fg=FG, cursor="sb_h_double_arrow", padx=6)
+        self._slot_grip.pack(side="right")
+        self._slot_grip.bind("<ButtonPress-1>", self._begin_slot_resize)
+        self._slot_grip.bind("<B1-Motion>", self._drag_slot_resize)
+        self._slot_grip.bind("<ButtonRelease-1>", self._end_slot_resize)
+        tk.Label(title_cell, text="音声", fg=FG_DIM, bg=BG, font=("Segoe UI", 8), anchor="w").pack(side="left")
         tk.Label(
             header,
             text="開始 / 終了",
@@ -1005,6 +1011,7 @@ class StreamSoundboardWidget:
 
         for i in range(SLOT_COUNT):
             row = tk.Frame(inner, bg=BG)
+            self._slot_rows.append(row)
             row.pack(fill="x", pady=2)
             row.columnconfigure(3, weight=3)
             row.columnconfigure(5, weight=2)
@@ -1081,6 +1088,7 @@ class StreamSoundboardWidget:
                 padx=10,
                 pady=8,
                 cursor="hand2",
+                width=1,
                 wraplength=420,
             )
             btn.grid(row=0, column=3, rowspan=2, sticky="nsew", padx=(0, 6))
@@ -1169,9 +1177,42 @@ class StreamSoundboardWidget:
         self._fit_slot_buttons(content_width)
 
     def _fit_slot_buttons(self, width: int) -> None:
-        wrap = max(180, int(width * 0.5))
+        if not self._slot_rows:
+            return
+        ratio = self.store.state.slot_width_ratio
+        weight = round(ratio * 100)
+        # Match fixed columns across rows and the resize header.
+        first = self._slot_rows[0]
+        fixed = {}
+        for col in (0, 1, 2, 4):
+            fixed[col] = max((w.winfo_reqwidth() + 4 for w in first.grid_slaves(column=col)), default=0)
+        available = max(100, width - sum(fixed.values()) - 12)
+        wrap = max(24, round(available * ratio) - 24)
+        for row in (self._slot_header, *self._slot_rows):
+            for col, size in fixed.items():
+                row.columnconfigure(col, minsize=size)
+            row.columnconfigure(3, weight=weight, uniform="slot-flex", minsize=36)
+            row.columnconfigure(5, weight=100-weight, uniform="slot-flex", minsize=36)
         for btn in self._slot_buttons:
-            btn.configure(wraplength=wrap)
+            if int(btn.cget("wraplength")) != wrap:
+                btn.configure(wraplength=wrap)
+
+    def _begin_slot_resize(self, event):
+        self._slot_resize_origin = (event.x_root, self.store.state.slot_width_ratio)
+        return "break"
+
+    def _drag_slot_resize(self, event):
+        start, ratio = self._slot_resize_origin
+        width = max(100, self._slot_header.winfo_width() - sum(
+            self._slot_header.grid_bbox(col, 0)[2] for col in (0, 1, 2, 4)))
+        self.store.state.slot_width_ratio = max(.20, min(.85, ratio + (event.x_root-start)/width))
+        self._fit_slot_buttons(self._slot_header.winfo_width())
+        return "break"
+
+    def _end_slot_resize(self, event):
+        self._drag_slot_resize(event)
+        self._save_ui_settings("音源枠の幅変更時")
+        return "break"
 
     def _slot_title(self, index: int, kind: str | None = None) -> str:
         del kind
@@ -1188,7 +1229,7 @@ class StreamSoundboardWidget:
             disabledforeground="#8a93a3",
             relief="flat",
             font=("Segoe UI", 10),
-            width=18,
+            width=1,
         )
 
     @preparation_only
