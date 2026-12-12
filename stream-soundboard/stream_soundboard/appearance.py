@@ -76,6 +76,43 @@ class Appearance:
         ):
             menu.add_radiobutton(label=label, variable=self.scale, value=value, command=self.update)
         menu.add_separator()
+        self.panel_widgets = {
+            "route": (board.performance.status_row,),
+            "meters": (board.performance.meters_row,),
+            "cues": (board.performance.cue_label, board.performance.cue_row),
+            "active": (board.show.frame,),
+            "wave": (board.wave.frame,),
+            "profile": (board._profile_header,),
+            "devices": (board._settings_toggle,),
+            "options": (board._options_row,),
+            "volume": (board._volume_bank,),
+            "voice": (board._voice_frame,),
+            "presets": tuple(w for w, _ in board._preset_rows),
+            "transport": (board._transport_frame,),
+            "search": (board.library.frame,),
+        }
+        self.panel_labels = {
+            "route": "接続状況・再接続", "meters": "レベルメーター", "cues": "キュー操作",
+            "active": "再生中の音源・個別停止", "wave": "波形", "profile": "プロファイル",
+            "devices": "機器設定", "options": "最前面・ミックス・ミュート", "volume": "音量調整",
+            "voice": "ボイスチェンジ", "presets": "音量パターン", "transport": "BGM・SE 再生操作",
+            "search": "検索・絞り込み",
+        }
+        self.panel_vars = {}
+        self.panel_packing = {}
+        self.panel_order = {}
+        for key, widgets in self.panel_widgets.items():
+            for w in widgets:
+                self.panel_packing[w] = {k:v for k,v in w.pack_info().items() if k != "in"}
+                self.panel_order.setdefault(w.master, tuple(w.master.pack_slaves()))
+        panels = tk.Menu(menu, tearoff=False)
+        for key, label in self.panel_labels.items():
+            var = tk.BooleanVar(master=board.root, value=key not in state.hidden_panels)
+            self.panel_vars[key] = var
+            panels.add_checkbutton(label=label, variable=var, command=self.update_panels)
+        menu.add_cascade(label="表示する項目", menu=panels)
+        menu.add_command(label="表示項目・枠幅を初期化", command=self.reset_panels)
+        menu.add_separator()
         for name in ("一覧", "パッド", "キュー"):
             menu.add_radiobutton(label=f"本番表示：{name}", variable=board.live_list.view,
                                  value=name, command=board.live_list.change_view)
@@ -155,12 +192,58 @@ class Appearance:
         for index, row in enumerate(board._volume_rows):
             # 音量の3本は常に1行。縦3段にすると、下の音源一覧が潰れる。
             row.grid(row=0, column=index, columnspan=1, sticky="ew", padx=2, pady=0)
-        for child, packing in board._preset_rows:
-            if state.compact:
-                child.pack_forget()
-            else:
-                child.pack(before=board._transport_frame, **packing)
+        self.apply_visibility()
         self.style_slots()
+        board.root.after_idle(board._fit_slot_areas)
+
+    def update_panels(self):
+        self.board.store.state.hidden_panels = [k for k, v in self.panel_vars.items() if not v.get()]
+        self.apply_visibility()
+        self.board._save_ui_settings("表示項目変更時")
+
+    def reset_panels(self):
+        state = self.board.store.state
+        state.hidden_panels = []
+        state.slot_width_ratio = .60
+        state.compact = False
+        self.compact.set(False)
+        for var in self.panel_vars.values():
+            var.set(True)
+        self.apply_visibility()
+        self.board._fit_slot_areas()
+        self.board._save_ui_settings("表示項目初期化時")
+
+    def apply_visibility(self):
+        b = self.board
+        state = b.store.state
+        editing = b.performance.mode == "準備"
+        desired = {}
+        for key, widgets in self.panel_widgets.items():
+            show = key not in state.hidden_panels
+            if key in ("profile", "devices", "voice"):
+                show = show and editing
+            if key == "presets":
+                show = show and not state.compact
+            for w in widgets:
+                desired[w] = show
+        if not desired[b._settings_toggle]:
+            b._settings_frame.pack_forget()
+            b._settings_toggle.configure(text="設定を表示")
+        for parent, order in self.panel_order.items():
+            for w in order:
+                if w in desired and not desired[w] and w.winfo_manager() == "pack":
+                    w.pack_forget()
+            # Restore before the next mapped sibling in original order.
+            for index in range(len(order)-1, -1, -1):
+                w = order[index]
+                if not desired.get(w) or w.winfo_manager() == "pack":
+                    continue
+                following = next((x for x in order[index+1:] if x.winfo_manager() == "pack"), None)
+                options = self.panel_packing[w].copy()
+                if following is not None:
+                    options["before"] = following
+                w.pack(**options)
+        b._schedule_layout()
 
     def apply_classic(self, parent, bg, panel, fg, accent):
         for w in parent.winfo_children():
