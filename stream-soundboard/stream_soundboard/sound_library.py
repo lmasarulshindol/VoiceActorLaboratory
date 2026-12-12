@@ -49,7 +49,7 @@ class SoundLibrary:
         self.query = tk.StringVar()
         self.category = tk.StringVar()
         self.favorites = tk.BooleanVar()
-        row = ttk.Frame(parent)
+        row = self.frame = ttk.Frame(parent)
         row.pack(fill="x")
         search_group = ttk.Frame(row)
         ttk.Label(search_group, text="検索").pack(side="left")
