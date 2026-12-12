@@ -222,6 +222,12 @@ class StreamSoundboardWidget:
 
     def _setup_window(self) -> None:
         self.root.title("Stream Soundboard")
+        icon_path = Path(__file__).resolve().parent.parent / "assets" / "StreamSoundboard.ico"
+        if icon_path.is_file():
+            try:
+                self.root.iconbitmap(default=str(icon_path))
+            except tk.TclError:
+                pass  # Windows ICO is not supported by every Tk platform.
         self.root.minsize(min(520,self.root.winfo_screenwidth()), min(480,self.root.winfo_screenheight()))
         self.root.configure(bg=BG)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)

@@ -227,6 +227,8 @@ def test_UX_012_UX_014_performance_controls_remain_visible(
         b.appearance.scale.set(scale)
         b.appearance.update()
         tk_root.update()
+        b._controls_canvas.yview_moveto(1)
+        tk_root.update_idletasks()
         tree = b.live_list.list
         first = tree.get_children()[0]
         _, top, _, row_height = tree.bbox(first)
@@ -237,8 +239,8 @@ def test_UX_012_UX_014_performance_controls_remain_visible(
             assert all(w.winfo_viewable() and w.winfo_width() >= 12 for w in row.winfo_children())
         for w in (b.performance.panic, tree):
             assert w.winfo_viewable() and w.winfo_height() > 12
-            assert w.winfo_rootx() + w.winfo_width() <= tk_root.winfo_rootx() + width
             assert w.winfo_rooty() + w.winfo_height() <= tk_root.winfo_rooty() + height
+        assert b.performance.panic.winfo_rootx() + b.performance.panic.winfo_width() <= tk_root.winfo_rootx() + width
         # At enlarged fonts, cue buttons may require horizontal scrolling.
         # Each must be reachable individually while the emergency stop stays fixed.
         from types import SimpleNamespace

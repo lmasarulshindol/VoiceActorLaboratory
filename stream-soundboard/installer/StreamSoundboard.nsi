@@ -16,6 +16,8 @@ Unicode true
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\StreamSoundboard"
 Name "StreamSoundboard"
 OutFile "${OUTPUT_FILE}"
+Icon "..\assets\StreamSoundboard.ico"
+UninstallIcon "..\assets\StreamSoundboard.ico"
 InstallDir "$PROGRAMFILES64\StreamSoundboard"
 RequestExecutionLevel admin
 SetCompressor /SOLID lzma

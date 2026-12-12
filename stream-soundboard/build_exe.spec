@@ -46,7 +46,7 @@ a = Analysis(
     ["main.py"],
     pathex=[],
     binaries=binaries,
-    datas=[],  # tkinterdnd2's hook selects the platform and Tcl major version
+    datas=[("assets/StreamSoundboard.ico", "assets")],  # tkinterdnd2's hook selects the platform and Tcl major version
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
@@ -79,6 +79,7 @@ exe = EXE(
     [],
     exclude_binaries=True,
     name="StreamSoundboard",
+    icon="assets/StreamSoundboard.ico",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
