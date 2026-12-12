@@ -866,16 +866,23 @@ class StreamSoundboardWidget:
             return
         width = max(1, canvas.winfo_width())
         # Keep a usable width for the densely packed transport and mixer controls.
-        content_width = max(width, self._controls_inner.winfo_reqwidth(), 640)
-        canvas.itemconfigure(self._controls_window, width=content_width)
+        # Derive width from viewport and font scale, not wrapped children's
+        # requested widths, which can feed back into the geometry calculation.
+        content_width = max(width, round(640 * self.store.state.font_scale))
+        if int(float(canvas.itemcget(self._controls_window, "width"))) != content_width:
+            canvas.itemconfigure(self._controls_window, width=content_width)
         if content_width > width:
-            self._controls_horizontal.grid()
+            if not self._controls_horizontal.winfo_manager():
+                self._controls_horizontal.grid()
             horizontal_height = self._controls_horizontal.winfo_reqheight()
         else:
-            self._controls_horizontal.grid_remove()
+            if self._controls_horizontal.winfo_manager():
+                self._controls_horizontal.grid_remove()
             horizontal_height = 0
         content_height = self._controls_inner.winfo_reqheight()
-        canvas.configure(scrollregion=(0, 0, content_width, content_height))
+        region = (0, 0, content_width, content_height)
+        if tuple(map(int, canvas.tk.splitlist(canvas.cget("scrollregion")))) != region:
+            canvas.configure(scrollregion=region)
         height = self.root.winfo_height()
         if height <= 1:  # An initially withdrawn window has no actual geometry.
             return
