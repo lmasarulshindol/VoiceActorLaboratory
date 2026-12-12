@@ -352,11 +352,12 @@ class StreamSoundboardWidget:
         # Reserve a separate viewport for controls so they cannot consume the list.
         self._layout_pending = False
         self._controls_view = tk.Frame(self.root, bg=BG)
-        self._controls_view.pack(fill="x")
+        self._controls_view.pack(fill="both", expand=True)
         self._controls_view.columnconfigure(0, weight=1)
+        self._controls_view.rowconfigure(0, weight=1)
         self._controls_canvas = tk.Canvas(self._controls_view, bg=BG, bd=0,
                                           highlightthickness=0, height=120, width=1)
-        self._controls_canvas.grid(row=0, column=0, sticky="ew")
+        self._controls_canvas.grid(row=0, column=0, sticky="nsew")
         vertical = ttk.Scrollbar(self._controls_view, orient="vertical",
                                  command=self._controls_canvas.yview)
         vertical.grid(row=0, column=1, sticky="ns")
@@ -370,8 +371,9 @@ class StreamSoundboardWidget:
             (0, 0), window=self._controls_inner, anchor="nw")
         for w in (self._controls_inner, self._controls_canvas):
             w.bind("<Configure>", self._schedule_layout, add="+")
-        self._controls_canvas.bind("<MouseWheel>", self._scroll_controls)
-        self._controls_inner.bind("<MouseWheel>", self._scroll_controls)
+        self.root.bind("<MouseWheel>", self._scroll_controls, add="+")
+        self.root.bind("<Button-4>", self._scroll_controls, add="+")
+        self.root.bind("<Button-5>", self._scroll_controls, add="+")
 
         # --- リスナー（常に表示） ---
         header = self._profile_header = tk.Frame(self._controls_inner, bg=BG)
@@ -816,8 +818,9 @@ class StreamSoundboardWidget:
             self._paint_repeat(kind)
 
         # --- スロット（40枠。先頭アイコンで BGM / SE を区別） ---
-        body = tk.Frame(self.root, bg=BG)
+        body = self._layout_body = tk.Frame(self._controls_inner, bg=BG, height=320)
         body.pack(fill="both", expand=True, padx=10, pady=4)
+        body.pack_propagate(False)
 
         self._context_menu = tk.Menu(self.root, tearoff=0)
         self._context_menu.add_command(
@@ -842,7 +845,7 @@ class StreamSoundboardWidget:
         self.live_list = LiveSlots(self, body)
 
         footer = self._layout_footer = tk.Frame(self.root, bg=BG)
-        footer.pack(side="bottom", before=body, fill="x", padx=10, pady=(0, 4))
+        footer.pack(side="bottom", before=self._controls_view, fill="x", padx=10, pady=(0, 4))
         tk.Label(
             footer,
             textvariable=self._status_var,
@@ -874,30 +877,41 @@ class StreamSoundboardWidget:
         if content_width > width:
             if not self._controls_horizontal.winfo_manager():
                 self._controls_horizontal.grid()
-            horizontal_height = self._controls_horizontal.winfo_reqheight()
-        else:
-            if self._controls_horizontal.winfo_manager():
-                self._controls_horizontal.grid_remove()
-            horizontal_height = 0
-        content_height = self._controls_inner.winfo_reqheight()
+        elif self._controls_horizontal.winfo_manager():
+            self._controls_horizontal.grid_remove()
+
+        # The page retains its natural height, including the sound library.
+        # Grow the list on tall displays; on short displays scroll the whole page.
+        body = self._layout_body
+        minimum_body = max(320, round(280 * self.store.state.font_scale))
+        other_height = max(0, self._controls_inner.winfo_reqheight() - body.winfo_reqheight())
+        body_height = max(minimum_body, canvas.winfo_height() - other_height)
+        if int(body.cget("height")) != body_height:
+            body.configure(height=body_height)
+        content_height = max(canvas.winfo_height(), other_height + body_height)
         region = (0, 0, content_width, content_height)
         if tuple(map(int, canvas.tk.splitlist(canvas.cget("scrollregion")))) != region:
             canvas.configure(scrollregion=region)
-        height = self.root.winfo_height()
-        if height <= 1:  # An initially withdrawn window has no actual geometry.
-            return
-        fixed = self._layout_footer.winfo_reqheight()
-        if hasattr(self, "performance"):
-            fixed += self.performance.panic_row.winfo_reqheight()
-        reserve = min(260, max(160, int(height * 0.38)))
-        available = max(60, height - fixed - reserve - horizontal_height - 16)
-        target = min(content_height, available)
-        if int(canvas.cget("height")) != target:
-            canvas.configure(height=target)
+        if int(float(canvas.itemcget(self._controls_window, "height"))) != content_height:
+            canvas.itemconfigure(self._controls_window, height=content_height)
 
     def _scroll_controls(self, event):
-        self._controls_canvas.yview_scroll(int(-event.delta / 120), "units")
-        return "break"
+        # Scroll the list first when hovered, then the whole page at its edges.
+        delta = getattr(event, "delta", 0)
+        steps = -1 if getattr(event, "num", 0) == 4 else 1 if getattr(event, "num", 0) == 5 else int(-delta / 120)
+        if not steps:
+            return
+        target = event.widget
+        while target is not None and target is not self._controls_inner:
+            if target is self._slot_canvas:
+                first, last = target.yview()
+                if (steps < 0 and first > 0) or (steps > 0 and last < 1):
+                    target.yview_scroll(steps, "units")
+                    return "break"
+            target = getattr(target, "master", None)
+        if target is self._controls_inner or event.widget is self._controls_canvas:
+            self._controls_canvas.yview_scroll(steps, "units")
+            return "break"
 
     def _reveal_control(self, event) -> None:
         # Keyboard traversal must not land on an invisible control.
@@ -957,19 +971,6 @@ class StreamSoundboardWidget:
         canvas.pack(side="left", fill="both", expand=True, padx=(6, 0), pady=4)
         self._slot_canvas = canvas
         self._slot_window = window_id
-
-        def _wheel(event: tk.Event) -> None:
-            canvas.yview_scroll(int(-event.delta / 120), "units")
-
-        def _bind_wheel(_event: object) -> None:
-            canvas.bind_all("<MouseWheel>", _wheel)
-
-        def _unbind_wheel(_event: object) -> None:
-            canvas.unbind_all("<MouseWheel>")
-
-        for widget in (canvas, inner, section):
-            widget.bind("<Enter>", _bind_wheel)
-            widget.bind("<Leave>", _unbind_wheel)
 
         header = tk.Frame(inner, bg=BG)
         header.pack(fill="x", pady=(0, 2))
@@ -1115,8 +1116,6 @@ class StreamSoundboardWidget:
                     "<Button-3>",
                     lambda e, idx=i: self._on_right_click(e, idx),
                 )
-            row.bind("<Enter>", _bind_wheel)
-            row.bind("<Leave>", _unbind_wheel)
             for target in (kind_btn, loop_btn, vol_spin, btn, entry, end_entry, start_label, end_label, row):
                 self._slot_hit_targets[target] = i
             self._kind_buttons.append(kind_btn)
