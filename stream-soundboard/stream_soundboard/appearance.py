@@ -66,6 +66,9 @@ class Appearance:
         self.high = tk.BooleanVar(value=state.contrast)
         self.compact = tk.BooleanVar(value=state.compact)
         self.scale = tk.DoubleVar(value=state.font_scale)
+        menu.add_command(label="全表示", command=lambda: self.set_display_preset("all"))
+        menu.add_command(label="シンプル表示", command=lambda: self.set_display_preset("simple"))
+        menu.add_separator()
         menu.add_checkbutton(label="高コントラスト", variable=self.high, command=self.update)
         menu.add_checkbutton(label="コンパクト表示", variable=self.compact, command=self.update)
         for label, value in (
@@ -195,6 +198,20 @@ class Appearance:
         self.apply_visibility()
         self.style_slots()
         board.root.after_idle(board._fit_slot_areas)
+
+    def set_display_preset(self, preset):
+        """Change visibility only; preserve audio, font and slot width settings."""
+        if preset not in ("all", "simple"):
+            raise ValueError(preset)
+        # Keep the basic streaming controls and sound library accessible.
+        simple_hidden = {"cues", "wave", "devices", "voice", "presets"}
+        hidden = simple_hidden if preset == "simple" else set()
+        state = self.board.store.state
+        state.compact = False
+        self.compact.set(False)
+        for key, var in self.panel_vars.items():
+            var.set(key not in hidden)
+        self.update_panels()
 
     def update_panels(self):
         self.board.store.state.hidden_panels = [k for k, v in self.panel_vars.items() if not v.get()]
