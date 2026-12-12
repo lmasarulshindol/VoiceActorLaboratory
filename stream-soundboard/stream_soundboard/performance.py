@@ -96,7 +96,7 @@ class PerformancePanel:
             font=("TkDefaultFont", 10, "bold"),
         )
         self.panic.pack(side="right")
-        status = ttk.Frame(self.frame)
+        status = self.status_row = ttk.Frame(self.frame)
         status.pack(fill="x")
         self.route = tk.StringVar()
         ttk.Button(status, text="再接続", command=self.reconnect).pack(side="right")
@@ -105,7 +105,7 @@ class PerformancePanel:
         self.route_label.bind(
             "<Configure>", lambda e: self.route_label.configure(wraplength=max(80, e.width - 4))
         )
-        meters = ttk.Frame(self.frame)
+        meters = self.meters_row = ttk.Frame(self.frame)
         meters.pack(fill="x")
         self.meter_labels = {}
         self.bars = {}
@@ -117,7 +117,7 @@ class PerformancePanel:
             bar.grid(row=1, column=i, sticky="ew", padx=(0, 4))
             self.meter_labels[name], self.bars[name] = label, bar
         self.cue_text = tk.StringVar(value="次のキュー　未登録")
-        cue_label = ttk.Label(self.frame, textvariable=self.cue_text)
+        cue_label = self.cue_label = ttk.Label(self.frame, textvariable=self.cue_text)
         cue_label.pack(fill="x", pady=(3, 0))
         cue_label.bind(
             "<Configure>", lambda e: cue_label.configure(wraplength=max(80, e.width - 4))
@@ -264,7 +264,12 @@ class PerformancePanel:
     def apply_lock(self):
         b = self.board
         editing = self.mode == "準備"
-        if editing:
+        if hasattr(b, "appearance"):
+            if not editing:
+                b._settings_frame.pack_forget()
+                b._settings_toggle.configure(text="設定を表示")
+            b.appearance.apply_visibility()
+        elif editing:
             b._profile_header.pack(before=b._live_controls, fill="x", padx=10, pady=3)
             b._settings_toggle.pack(before=b._live_controls, fill="x", padx=10, pady=(0, 2))
             b._voice_frame.pack(after=b._volume_rows[0].master, fill="x", pady=(4, 0))
